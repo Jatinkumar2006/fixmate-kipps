@@ -15,10 +15,13 @@ const router = express.Router();
 router.post('/login', loginLimiter, async (req, res, next) => {
   try {
     const rawId = req.body?.identifier || req.body?.email || req.body?.phone || '';
-    const password = String(req.body?.password || '');
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!rawId || !password) {
+    if (typeof rawId !== 'string' || !rawId.trim() || !password) {
       throw new AppError(400, 'Phone/email and password are required');
+    }
+    if (rawId.length > 160 || password.length > 200) {
+      throw new AppError(400, 'Invalid credentials format');
     }
 
     const trimmed = String(rawId).trim();

@@ -35,8 +35,8 @@ router.post('/roster/lookup', registerLimiter, async (req, res, next) => {
   try {
     const propertyId = Number(req.body?.property_id);
     const identifier = req.body?.identifier;
-    if (!Number.isInteger(propertyId) || propertyId <= 0 || !identifier) {
-      throw new AppError(400, 'property_id and identifier are required');
+    if (!Number.isInteger(propertyId) || propertyId <= 0 || typeof identifier !== 'string' || !identifier.trim() || identifier.length > 64) {
+      throw new AppError(400, 'Valid property_id and identifier are required');
     }
     const entry = await regService.lookupRoster(propertyId, identifier);
     if (!entry) {

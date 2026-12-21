@@ -5,16 +5,37 @@
 
 const express = require('express');
 const { requireAgentKey } = require('../middleware/auth');
+const { AppError } = require('../middleware/errors');
+const { CATEGORIES, PRIORITIES } = require('../utils/rules');
 const ticketService = require('../services/tickets');
 
 const router = express.Router();
 
 router.use(requireAgentKey);
 
+function requireObjectBody(req) {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    throw new AppError(400, 'Request body must be a JSON object', 'INVALID_BODY');
+  }
+  return req.body;
+}
+
+function readPhone(body) {
+  const raw = body.phone ?? body.caller_number ?? body.phone_number ?? '';
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    throw new AppError(400, 'Invalid phone type', 'INVALID_PHONE');
+  }
+  const s = String(raw).trim();
+  if (s.length > 30) {
+    throw new AppError(400, 'Phone number is too long', 'INVALID_PHONE');
+  }
+  return s;
+}
+
 router.post('/get_context', async (req, res, next) => {
   try {
-    const phone = req.body?.phone || req.body?.caller_number || req.body?.phone_number;
-    const result = await ticketService.getContext(phone);
+    const body = requireObjectBody(req);
+    const result = await ticketService.getContext(readPhone(body));
     return res.json(result);
   } catch (err) {
     return next(err);
@@ -23,16 +44,32 @@ router.post('/get_context', async (req, res, next) => {
 
 router.post('/create_ticket', async (req, res, next) => {
   try {
-    const phone = req.body?.phone || req.body?.caller_number || req.body?.phone_number;
+    const body = requireObjectBody(req);
+    const rawDesc = body.description ?? body.complaint ?? body.issue ?? '';
+    if (typeof rawDesc !== 'string') {
+      throw new AppError(400, 'Complaint description must be a string', 'INVALID_DESCRIPTION');
+    }
+    if (rawDesc.length > 1000) {
+      throw new AppError(400, 'Complaint description exceeds 1000 characters', 'DESCRIPTION_TOO_LONG');
+    }
+    const category = body.category ? String(body.category).trim().toLowerCase() : null;
+    if (category && !CATEGORIES.includes(category)) {
+      throw new AppError(400, `Invalid category. Allowed: ${CATEGORIES.join(', ')}`, 'INVALID_CATEGORY');
+    }
+    const priority = body.priority ? String(body.priority).trim().toLowerCase() : null;
+    if (priority && !PRIORITIES.includes(priority)) {
+      throw new AppError(400, `Invalid priority. Allowed: ${PRIORITIES.join(', ')}`, 'INVALID_PRIORITY');
+    }
+
     const result = await ticketService.createTicket({
-      phone,
-      description: req.body?.description || req.body?.complaint || req.body?.issue,
-      category: req.body?.category || null,
-      priority: req.body?.priority || null,
-      location: req.body?.location || null,
-      zone: req.body?.zone || null,
-      channel: req.body?.channel || null,
-      callId: req.body?.call_id || req.body?.phone_call_id || null,
+      phone: readPhone(body),
+      description: rawDesc,
+      category,
+      priority,
+      location: typeof body.location === 'string' ? body.location.slice(0, 120) : null,
+      zone: typeof body.zone === 'string' ? body.zone.slice(0, 80) : null,
+      channel: typeof body.channel === 'string' ? body.channel.trim().toLowerCase() : null,
+      callId: body.call_id || body.phone_call_id || null,
     });
     return res.status(result.created ? 201 : 200).json(result);
   } catch (err) {
@@ -42,9 +79,9 @@ router.post('/create_ticket', async (req, res, next) => {
 
 router.post('/get_ticket_status', async (req, res, next) => {
   try {
-    const phone = req.body?.phone || req.body?.caller_number || req.body?.phone_number;
-    const ticketId = req.body?.ticket_id || req.body?.id || null;
-    const result = await ticketService.getTicketStatus({ phone, ticketId });
+    const body = requireObjectBody(req);
+    const ticketId = body.ticket_id ?? body.id ?? null;
+    const result = await ticketService.getTicketStatus({ phone: readPhone(body), ticketId });
     return res.json(result);
   } catch (err) {
     return next(err);
@@ -53,12 +90,12 @@ router.post('/get_ticket_status', async (req, res, next) => {
 
 router.post('/update_ticket', async (req, res, next) => {
   try {
-    const phone = req.body?.phone || req.body?.caller_number || req.body?.phone_number;
+    const body = requireObjectBody(req);
     const result = await ticketService.updateTicket({
-      phone,
-      ticketId: req.body?.ticket_id || req.body?.id,
-      status: req.body?.status,
-      note: req.body?.note || '',
+      phone: readPhone(body),
+      ticketId: body.ticket_id ?? body.id,
+      status: body.status,
+      note: typeof body.note === 'string' ? body.note.slice(0, 300) : '',
     });
     return res.status(result.allowed === false ? 403 : 200).json(result);
   } catch (err) {
@@ -68,13 +105,16 @@ router.post('/update_ticket', async (req, res, next) => {
 
 router.post('/confirm_ticket', async (req, res, next) => {
   try {
-    const phone = req.body?.phone || req.body?.caller_number || req.body?.phone_number;
+    const body = requireObjectBody(req);
+    if (body.confirmed !== undefined && body.confirmed !== null && typeof body.confirmed !== 'boolean') {
+      throw new AppError(400, 'confirmed must be a boolean (true or false)', 'INVALID_CONFIRMED');
+    }
     const result = await ticketService.confirmTicket({
-      phone,
-      ticketId: req.body?.ticket_id || req.body?.id,
-      confirmed: req.body?.confirmed !== undefined ? req.body.confirmed : null,
-      rating: req.body?.rating !== undefined ? req.body.rating : null,
-      note: req.body?.note || '',
+      phone: readPhone(body),
+      ticketId: body.ticket_id ?? body.id,
+      confirmed: body.confirmed !== undefined ? body.confirmed : null,
+      rating: body.rating !== undefined ? body.rating : null,
+      note: typeof body.note === 'string' ? body.note.slice(0, 300) : '',
     });
     return res.status(result.allowed === false ? 403 : 200).json(result);
   } catch (err) {
@@ -84,11 +124,11 @@ router.post('/confirm_ticket', async (req, res, next) => {
 
 router.post('/escalate_ticket', async (req, res, next) => {
   try {
-    const phone = req.body?.phone || req.body?.caller_number || req.body?.phone_number;
+    const body = requireObjectBody(req);
     const result = await ticketService.escalateTicket({
-      phone,
-      ticketId: req.body?.ticket_id || req.body?.id || null,
-      reason: req.body?.reason || 'manual_escalation',
+      phone: readPhone(body),
+      ticketId: body.ticket_id ?? body.id ?? null,
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 250) : 'manual_escalation',
     });
     return res.status(result.allowed === false ? 403 : 200).json(result);
   } catch (err) {
@@ -102,7 +142,8 @@ router.post('/escalate_ticket', async (req, res, next) => {
  */
 router.post('/post_call_webhook', async (req, res, next) => {
   try {
-    const result = await ticketService.handlePostCallWebhook(req.body || {});
+    const body = requireObjectBody(req);
+    const result = await ticketService.handlePostCallWebhook(body);
     return res.status(result.created ? 201 : 200).json(result);
   } catch (err) {
     return next(err);

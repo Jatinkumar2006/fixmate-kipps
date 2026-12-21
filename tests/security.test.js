@@ -9,18 +9,24 @@ const { timingSafeMatch } = require('../src/middleware/auth');
 const { AppError, errorHandler } = require('../src/middleware/errors');
 const { createApp } = require('../src/app');
 
-function makeRequest(server, method, path, headers = {}) {
+function makeRequest(server, method, path, headers = {}, body = null) {
   return new Promise((resolve, reject) => {
     const addr = server.address();
+    const payload = body ? JSON.stringify(body) : null;
+    const reqHeaders = {
+      ...headers,
+      ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+    };
     const req = http.request(
-      { host: '127.0.0.1', port: addr.port, method, path, headers },
+      { host: '127.0.0.1', port: addr.port, method, path, headers: reqHeaders },
       (res) => {
-        let body = '';
-        res.on('data', (chunk) => { body += chunk; });
-        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        let out = '';
+        res.on('data', (chunk) => { out += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: out }));
       }
     );
     req.on('error', reject);
+    if (payload) req.write(payload);
     req.end();
   });
 }
@@ -80,6 +86,23 @@ test('app protects /api/admin/* and serves /register & /admin with helmet header
     const adminPage = await makeRequest(server, 'GET', '/admin');
     assert.equal(adminPage.status, 200);
     assert.match(adminPage.body, /Administrator Login/);
+
+    // Input validation sweep on agent routes
+    const authHeaders = { 'x-api-key': 'secret-test-agent-key' };
+    const badCat = await makeRequest(server, 'POST', '/api/agent/create_ticket', authHeaders, {
+      phone: '+919829200001', description: 'fan broken', category: 'invalid_cat',
+    });
+    assert.equal(badCat.status, 400);
+
+    const longDesc = await makeRequest(server, 'POST', '/api/agent/create_ticket', authHeaders, {
+      phone: '+919829200001', description: 'x'.repeat(1005),
+    });
+    assert.equal(longDesc.status, 400);
+
+    const badConfirmed = await makeRequest(server, 'POST', '/api/agent/confirm_ticket', authHeaders, {
+      phone: '+919829200001', ticket_id: 1, confirmed: 'yes',
+    });
+    assert.equal(badConfirmed.status, 400);
   } finally {
     server.close();
   }
