@@ -1,0 +1,26 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+frontend/node_modules/
+
+# Build & logs
+dist/
+frontend/dist/
+logs/
+*.log
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Uploads / local temp
+uploads/
+tmp/
+*.csv
+!data/sample-roster.csv
