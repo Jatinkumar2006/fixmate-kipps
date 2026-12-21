@@ -6,12 +6,19 @@
   const globalAlert = document.getElementById('global-alert');
   const rolePill = document.getElementById('role-pill');
   const logoutBtn = document.getElementById('logout-btn');
+  const pendingTopBtn = document.getElementById('pending-top-btn');
+  const pendingTopCount = document.getElementById('pending-top-count');
+  const tabPendingBadge = document.getElementById('tab-pending-badge');
 
+  const statOpen = document.getElementById('stat-open');
+  const statLate = document.getElementById('stat-late');
+  const statEscalated = document.getElementById('stat-escalated');
+  const statFixed = document.getElementById('stat-fixed');
   const statPending = document.getElementById('stat-pending');
-  const statApproved = document.getElementById('stat-approved');
-  const statRoster = document.getElementById('stat-roster');
-  const statStaff = document.getElementById('stat-staff');
 
+  const escalatedList = document.getElementById('escalated-list');
+  const repeatList = document.getElementById('repeat-list');
+  const ticketsTbody = document.getElementById('tickets-tbody');
   const residentsTbody = document.getElementById('residents-tbody');
   const staffTbody = document.getElementById('staff-tbody');
   const auditTbody = document.getElementById('audit-tbody');
@@ -19,6 +26,12 @@
   const propertiesSettings = document.getElementById('properties-settings');
   const csvProperty = document.getElementById('csv-property');
   const csvResult = document.getElementById('csv-result');
+
+  const ticketModal = document.getElementById('ticket-modal');
+  const tmTitle = document.getElementById('tm-title');
+  const tmMeta = document.getElementById('tm-meta');
+  const tmTimeline = document.getElementById('tm-timeline');
+  const tmCalls = document.getElementById('tm-calls');
 
   const editModal = document.getElementById('edit-modal');
   const editForm = document.getElementById('edit-approve-form');
@@ -47,6 +60,19 @@
     return td;
   }
 
+  function statusBadgeClass(status) {
+    if (status === 'escalated') return 'badge-red';
+    if (status === 'reopened' || status === 'open') return 'badge-orange';
+    if (status === 'resolved' || status === 'closed') return 'badge-green';
+    return 'badge-blue';
+  }
+
+  function priorityBadgeClass(priority) {
+    if (priority === 'safety') return 'badge-red';
+    if (priority === 'urgent') return 'badge-orange';
+    return 'badge-gray';
+  }
+
   async function api(url, opts = {}) {
     const res = await fetch(url, {
       headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
@@ -61,27 +87,233 @@
     return data;
   }
 
+  function switchTab(target) {
+    document.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === target);
+    });
+    ['overview', 'residents', 'roster', 'staff', 'audit'].forEach((t) => {
+      document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== target);
+    });
+  }
+
   function showLogin() {
     loginView.classList.remove('hidden');
     consoleView.classList.add('hidden');
-    rolePill.classList.add('hidden');
     logoutBtn.classList.add('hidden');
+    pendingTopBtn.classList.add('hidden');
   }
 
   function showConsole(user) {
     loginView.classList.add('hidden');
     consoleView.classList.remove('hidden');
     rolePill.textContent = user.admin_label || 'Chief Warden';
-    rolePill.classList.remove('hidden');
     logoutBtn.classList.remove('hidden');
   }
 
-  async function loadSummary() {
-    const s = await api('/api/admin/summary');
-    statPending.textContent = String(s.pending_residents);
-    statApproved.textContent = String(s.approved_residents);
-    statRoster.textContent = String(s.roster_count);
-    statStaff.textContent = String(s.active_staff_count);
+  function updatePendingBadges(count) {
+    const n = Number(count || 0);
+    statPending.textContent = String(n);
+    pendingTopCount.textContent = String(n);
+    tabPendingBadge.textContent = String(n);
+    pendingTopBtn.classList.toggle('hidden', n <= 0);
+    tabPendingBadge.classList.toggle('hidden', n <= 0);
+  }
+
+  async function openTicketModal(ticketId) {
+    try {
+      const data = await api(`/api/admin/tickets/${ticketId}`);
+      const t = data.ticket;
+      tmTitle.textContent = `Ticket #${t.id} — ${t.category}`;
+
+      tmMeta.textContent = '';
+      const rows = [
+        ['Status', t.status],
+        ['Priority', t.priority],
+        ['Location', `${t.location} (${t.zone})`],
+        ['Resident', `${t.resident_name} (${t.resident_phone})`],
+        ['Technician', t.technician_name ? `${t.technician_name} (${t.technician_category})` : 'Unassigned'],
+        ['Description', t.description],
+        ['Due', t.due_at ? new Date(t.due_at).toLocaleString() : '-'],
+        ['Reopens', String(t.reopen_count || 0)],
+        ['Rating', t.rating ? `${t.rating}/5` : '-'],
+      ];
+      for (const [k, v] of rows) {
+        const p = document.createElement('p');
+        p.style.margin = '4px 0';
+        const strong = document.createElement('strong');
+        strong.textContent = `${k}: `;
+        p.appendChild(strong);
+        p.appendChild(document.createTextNode(String(v)));
+        tmMeta.appendChild(p);
+      }
+
+      tmTimeline.textContent = '';
+      if (!(data.events || []).length) {
+        const li = document.createElement('li');
+        li.textContent = 'No events recorded yet.';
+        tmTimeline.appendChild(li);
+      } else {
+        for (const ev of data.events) {
+          const li = document.createElement('li');
+          const top = document.createElement('div');
+          top.appendChild(makeBadge(ev.event_type, 'badge-blue'));
+          const time = document.createElement('small');
+          time.style.color = '#5a6782';
+          time.style.marginLeft = '8px';
+          time.textContent = new Date(ev.created_at).toLocaleString();
+          top.appendChild(time);
+          li.appendChild(top);
+          if (ev.note) {
+            const note = document.createElement('div');
+            note.style.marginTop = '3px';
+            note.style.fontSize = '0.88rem';
+            note.textContent = ev.note;
+            li.appendChild(note);
+          }
+          tmTimeline.appendChild(li);
+        }
+      }
+
+      tmCalls.textContent = '';
+      if (!(data.call_logs || []).length) {
+        const p = document.createElement('p');
+        p.style.color = '#5a6782';
+        p.style.margin = '4px 0';
+        p.textContent = 'No call logs for this ticket.';
+        tmCalls.appendChild(p);
+      } else {
+        for (const c of data.call_logs) {
+          const p = document.createElement('p');
+          p.style.margin = '4px 0';
+          p.style.fontSize = '0.86rem';
+          p.textContent = `${new Date(c.created_at).toLocaleString()} • ${c.direction} • ${c.phone} • ${c.outcome || '-'}`;
+          tmCalls.appendChild(p);
+        }
+      }
+
+      ticketModal.classList.remove('hidden');
+    } catch (err) {
+      showAlert(globalAlert, 'error', err.message);
+    }
+  }
+
+  async function loadDashboard() {
+    const data = await api('/api/admin/dashboard');
+    const ov = data.overview || {};
+    statOpen.textContent = String(ov.open || 0);
+    statLate.textContent = String(ov.late || 0);
+    statEscalated.textContent = String(ov.escalated || 0);
+    statFixed.textContent = String(ov.fixed || 0);
+    updatePendingBadges(ov.pending_approvals || 0);
+
+    escalatedList.textContent = '';
+    const esc = data.escalated_tickets || [];
+    if (!esc.length) {
+      const p = document.createElement('p');
+      p.style.color = '#5a6782';
+      p.style.margin = '0';
+      p.textContent = 'No escalated tickets right now.';
+      escalatedList.appendChild(p);
+    } else {
+      for (const t of esc) {
+        const div = document.createElement('div');
+        div.className = 'alert alert-error';
+        div.style.cursor = 'pointer';
+        div.style.marginBottom = '8px';
+        const title = document.createElement('strong');
+        title.textContent = `#${t.id} (${t.priority}) — ${t.location}`;
+        div.appendChild(title);
+        div.appendChild(document.createElement('br'));
+        const desc = document.createElement('span');
+        desc.textContent = `${t.category}: ${t.description}`;
+        div.appendChild(desc);
+        div.addEventListener('click', () => openTicketModal(t.id));
+        escalatedList.appendChild(div);
+      }
+    }
+
+    repeatList.textContent = '';
+    const reps = data.repeat_faults || [];
+    if (!reps.length) {
+      const p = document.createElement('p');
+      p.style.color = '#5a6782';
+      p.style.margin = '0';
+      p.textContent = 'No repeat-fault zones detected.';
+      repeatList.appendChild(p);
+    } else {
+      for (const r of reps) {
+        const div = document.createElement('div');
+        div.className = 'alert alert-warn';
+        div.style.marginBottom = '8px';
+        const title = document.createElement('strong');
+        title.textContent = `${r.zone} — ${r.category}`;
+        div.appendChild(title);
+        div.appendChild(document.createElement('br'));
+        const desc = document.createElement('span');
+        desc.textContent = `Repeat fault: ${r.ticket_count} ${r.category} tickets within ${data.window_days || 30} days.`;
+        div.appendChild(desc);
+        repeatList.appendChild(div);
+      }
+    }
+  }
+
+  async function loadTickets() {
+    const params = new URLSearchParams();
+    const st = document.getElementById('ticket-filter-status').value;
+    const pr = document.getElementById('ticket-filter-priority').value;
+    const cat = document.getElementById('ticket-filter-category').value;
+    const q = document.getElementById('ticket-filter-search').value.trim();
+    if (st) params.set('status', st);
+    if (pr) params.set('priority', pr);
+    if (cat) params.set('category', cat);
+    if (q) params.set('search', q);
+
+    const { tickets } = await api(`/api/admin/tickets?${params.toString()}`);
+    ticketsTbody.textContent = '';
+    if (!tickets.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 8;
+      td.style.color = '#5a6782';
+      td.textContent = 'No tickets found.';
+      tr.appendChild(td);
+      ticketsTbody.appendChild(tr);
+      return;
+    }
+
+    const nowMs = Date.now();
+    for (const t of tickets) {
+      const tr = document.createElement('tr');
+      tr.className = 'clickable-row';
+      tr.appendChild(makeCell(`#${t.id}`));
+      tr.appendChild(makeCell(makeBadge(t.status, statusBadgeClass(t.status))));
+      tr.appendChild(makeCell(makeBadge(t.priority, priorityBadgeClass(t.priority))));
+      tr.appendChild(makeCell(t.category));
+      tr.appendChild(makeCell(t.location));
+      tr.appendChild(makeCell(t.technician_name || 'Unassigned'));
+
+      const dueTd = document.createElement('td');
+      const dueDate = t.due_at ? new Date(t.due_at) : null;
+      const isLate = dueDate && dueDate.getTime() < nowMs && !['resolved', 'closed'].includes(t.status);
+      dueTd.textContent = dueDate ? dueDate.toLocaleString() : '-';
+      if (isLate) {
+        dueTd.appendChild(document.createElement('br'));
+        dueTd.appendChild(makeBadge('Late', 'badge-red'));
+      }
+      tr.appendChild(dueTd);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-secondary btn-sm';
+      btn.textContent = 'Timeline';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openTicketModal(t.id);
+      });
+      tr.appendChild(makeCell(btn));
+      tr.addEventListener('click', () => openTicketModal(t.id));
+      ticketsTbody.appendChild(tr);
+    }
   }
 
   function openEditModal(resident) {
@@ -156,17 +388,22 @@
         r.status === 'pending' ? 'badge-blue' :
         r.status === 'rejected' ? 'badge-orange' : 'badge-red';
       statusTd.appendChild(makeBadge(r.status, statusClass));
-      if (r.kipps_sync_status) {
-        statusTd.appendChild(document.createElement('br'));
-        const kSmall = document.createElement('small');
-        kSmall.style.color = '#5a6782';
-        kSmall.textContent = `Kipps: ${r.kipps_sync_status}`;
-        statusTd.appendChild(kSmall);
+      if (r.kipps_stage) {
+        statusTd.appendChild(document.createTextNode(' '));
+        statusTd.appendChild(makeBadge(`Stage: ${r.kipps_stage}`, 'badge-blue'));
+      }
+      if ((r.kipps_tags || []).length) {
+        const tagWrap = document.createElement('div');
+        tagWrap.className = 'tag-list';
+        for (const tag of r.kipps_tags) {
+          tagWrap.appendChild(makeBadge(tag, 'badge-gray'));
+        }
+        statusTd.appendChild(tagWrap);
       }
       if (r.rejection_reason) {
-        statusTd.appendChild(document.createElement('br'));
         const rSmall = document.createElement('small');
         rSmall.style.color = '#9a3412';
+        rSmall.style.display = 'block';
         rSmall.textContent = r.rejection_reason;
         statusTd.appendChild(rSmall);
       }
@@ -185,7 +422,7 @@
           try {
             const res = await api(`/api/admin/residents/${r.id}/approve`, { method: 'POST', body: '{}' });
             showAlert(globalAlert, 'success', `Approved ${res.name} (Kipps: ${res.kipps_sync_status}).`);
-            await Promise.all([loadSummary(), loadResidents()]);
+            await Promise.all([loadDashboard(), loadResidents()]);
           } catch (err) {
             showAlert(globalAlert, 'error', err.message);
           }
@@ -214,7 +451,7 @@
               body: JSON.stringify({ reason }),
             });
             showAlert(globalAlert, 'warn', `Rejected ${r.name}.`);
-            await Promise.all([loadSummary(), loadResidents()]);
+            await Promise.all([loadDashboard(), loadResidents()]);
           } catch (err) {
             showAlert(globalAlert, 'error', err.message);
           }
@@ -236,7 +473,7 @@
               body: JSON.stringify({ reason }),
             });
             showAlert(globalAlert, 'error', `Blocked ${r.name}.`);
-            await Promise.all([loadSummary(), loadResidents()]);
+            await Promise.all([loadDashboard(), loadResidents()]);
           } catch (err) {
             showAlert(globalAlert, 'error', err.message);
           }
@@ -307,7 +544,7 @@
             method: 'PATCH',
             body: JSON.stringify({ active: !s.active }),
           });
-          await Promise.all([loadStaff(), loadSummary()]);
+          await loadStaff();
         } catch (err) {
           showAlert(globalAlert, 'error', err.message);
         }
@@ -335,6 +572,7 @@
     for (const c of callData.call_logs || []) {
       const tr = document.createElement('tr');
       tr.appendChild(makeCell(new Date(c.created_at).toLocaleString()));
+      tr.appendChild(makeCell(c.ticket_id ? `#${c.ticket_id}` : '-'));
       tr.appendChild(makeCell(c.direction));
       tr.appendChild(makeCell(c.phone));
       tr.appendChild(makeCell(c.kipps_call_id || '-'));
@@ -344,20 +582,21 @@
   }
 
   async function loadAll() {
-    await Promise.all([loadSummary(), loadResidents(), loadProperties(), loadStaff(), loadAuditAndCalls()]);
+    await Promise.all([loadDashboard(), loadTickets(), loadResidents(), loadProperties(), loadStaff(), loadAuditAndCalls()]);
   }
 
-  // Tabs
+  // Navigation & Tabs
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      const target = btn.dataset.tab;
-      ['residents', 'roster', 'staff', 'audit'].forEach((t) => {
-        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== target);
-      });
-      if (target === 'audit') loadAuditAndCalls().catch(() => {});
+      switchTab(btn.dataset.tab);
+      if (btn.dataset.tab === 'audit') loadAuditAndCalls().catch(() => {});
+      if (btn.dataset.tab === 'residents') loadResidents().catch(() => {});
     });
+  });
+  pendingTopBtn.addEventListener('click', () => {
+    document.getElementById('filter-status').value = 'pending';
+    switchTab('residents');
+    loadResidents().catch(() => {});
   });
 
   // Login / Logout
@@ -384,16 +623,33 @@
     showLogin();
   });
 
+  // Buttons
+  document.getElementById('refresh-dashboard-btn').addEventListener('click', () => {
+    loadAll().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
+  document.getElementById('run-scheduler-btn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/admin/scheduler/run', { method: 'POST', body: '{}' });
+      showAlert(globalAlert, 'info', `Follow-up tick complete: ${JSON.stringify(res.stats || {})}`);
+      await loadAll();
+    } catch (err) {
+      showAlert(globalAlert, 'error', err.message);
+    }
+  });
+  document.getElementById('apply-ticket-filters-btn').addEventListener('click', () => {
+    loadTickets().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
   document.getElementById('apply-filters-btn').addEventListener('click', () => {
     loadResidents().catch((err) => showAlert(globalAlert, 'error', err.message));
   });
+  document.getElementById('tm-close-btn').addEventListener('click', () => ticketModal.classList.add('hidden'));
 
   document.getElementById('bulk-approve-btn').addEventListener('click', async () => {
     if (!window.confirm('Approve all pending residents verified against official records?')) return;
     try {
       const res = await api('/api/admin/residents/bulk-approve', { method: 'POST', body: '{}' });
       showAlert(globalAlert, 'success', `Bulk approved ${res.approved_count} verified resident(s).`);
-      await Promise.all([loadSummary(), loadResidents(), loadAuditAndCalls()]);
+      await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
     } catch (err) {
       showAlert(globalAlert, 'error', err.message);
     }
@@ -419,7 +675,7 @@
       });
       editModal.classList.add('hidden');
       showAlert(globalAlert, 'success', `Approved ${res.name} (Kipps: ${res.kipps_sync_status}).`);
-      await Promise.all([loadSummary(), loadResidents(), loadAuditAndCalls()]);
+      await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
     } catch (err) {
       showAlert(globalAlert, 'error', err.message);
     }
@@ -452,7 +708,7 @@
         'success',
         `Imported ${s.total_rows} rows — inserted: ${s.inserted}, updated: ${s.updated}, skipped: ${s.skipped}.${dropped}`
       );
-      await Promise.all([loadSummary(), loadAuditAndCalls()]);
+      await loadAuditAndCalls();
     } catch (err) {
       showAlert(csvResult, 'error', err.message);
     }
@@ -473,7 +729,7 @@
       });
       document.getElementById('staff-form').reset();
       showAlert(globalAlert, 'success', 'Technician added.');
-      await Promise.all([loadStaff(), loadSummary()]);
+      await loadStaff();
     } catch (err) {
       showAlert(globalAlert, 'error', err.message);
     }

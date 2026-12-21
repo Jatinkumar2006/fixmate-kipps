@@ -6,7 +6,8 @@ const { writeAuditLog } = require('../services/audit');
 const { normalizePhone } = require('../utils/phone');
 const { safeText } = require('../utils/csv');
 const { AppError } = require('../middleware/errors');
-const { CATEGORIES } = require('../utils/rules');
+const { CATEGORIES, PRIORITIES, TICKET_STATUSES, TICKET_STATUS_TO_STAGE, stageToTag, getTimers } = require('../utils/rules');
+const { config } = require('../config');
 const kippsSync = require('../services/kippsSync');
 const scheduler = require('../services/scheduler');
 
@@ -48,7 +49,55 @@ router.get('/residents', async (req, res, next) => {
       block: req.query.block,
       search: req.query.search,
     });
-    return res.json({ residents });
+
+    // Enrich each resident with computed Kipps Contact stage & tags from latest ACTIVE ticket
+    const ticketRows = await db.query(
+      `SELECT id, resident_id, category, priority, status
+       FROM tickets
+       ORDER BY id DESC`
+    );
+    const activeSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated']);
+    const latestActive = new Map();
+    const latestClosed = new Map();
+    for (const t of ticketRows) {
+      if (activeSet.has(t.status) && !latestActive.has(t.resident_id)) {
+        latestActive.set(t.resident_id, t);
+      } else if (t.status === 'closed' && !latestClosed.has(t.resident_id)) {
+        latestClosed.set(t.resident_id, t);
+      }
+    }
+
+    const enriched = residents.map((r) => {
+      const act = latestActive.get(r.id);
+      const cls = latestClosed.get(r.id);
+      let kippsStage = null;
+      const kippsTags = [];
+
+      if (r.status === 'approved') {
+        kippsTags.push('approved-resident');
+        if (act) {
+          kippsStage = TICKET_STATUS_TO_STAGE[act.status] || 'New complaint';
+          kippsTags.push(act.category, act.priority, stageToTag(kippsStage));
+          if (act.status === 'escalated') kippsTags.push('escalated');
+        } else if (cls) {
+          kippsStage = 'Closed';
+          kippsTags.push(cls.category, cls.priority, stageToTag(kippsStage));
+        } else {
+          kippsStage = 'Registered';
+          kippsTags.push(stageToTag(kippsStage));
+        }
+      } else if (r.status === 'rejected' || r.status === 'blocked') {
+        kippsTags.push(r.status);
+      }
+
+      return {
+        ...r,
+        kipps_stage: kippsStage,
+        kipps_tags: [...new Set(kippsTags.filter(Boolean))],
+      };
+    });
+
+    return res.json({ residents: enriched });
   } catch (err) {
     return next(err);
   }
@@ -270,19 +319,162 @@ router.get('/call-logs', async (req, res, next) => {
   }
 });
 
+// --- Dashboard Overview & Insights ---
+router.get('/dashboard', async (req, res, next) => {
+  try {
+    const now = new Date();
+    const timers = getTimers(config.demoMode);
+    const repeatSince = new Date(now.getTime() - timers.repeatFaultWindowDays * 24 * 60 * 60 * 1000);
+
+    const [counts] = await db.query(
+      `SELECT
+         SUM(CASE WHEN status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated') THEN 1 ELSE 0 END) AS open_count,
+         SUM(CASE WHEN status IN ('assigned', 'in_progress', 'reopened', 'escalated') AND due_at < ? THEN 1 ELSE 0 END) AS late_count,
+         SUM(CASE WHEN status = 'escalated' THEN 1 ELSE 0 END) AS escalated_count,
+         SUM(CASE WHEN status IN ('resolved', 'closed') THEN 1 ELSE 0 END) AS fixed_count,
+         AVG(CASE WHEN rating IS NOT NULL THEN rating ELSE NULL END) AS avg_rating,
+         AVG(CASE WHEN resolved_at IS NOT NULL THEN TIMESTAMPDIFF(MINUTE, created_at, resolved_at) ELSE NULL END) AS avg_resolution_minutes
+       FROM tickets`,
+      [now]
+    );
+
+    const [pendingRow] = await db.query(
+      "SELECT COUNT(*) AS cnt FROM residents WHERE status = 'pending'"
+    );
+
+    const escalatedTickets = await db.query(
+      `SELECT t.id, t.category, t.priority, t.status, t.location, t.zone, t.description,
+              t.due_at, t.escalated_at, t.reopen_count,
+              r.name AS resident_name, r.phone AS resident_phone,
+              s.name AS technician_name
+       FROM tickets t
+       JOIN residents r ON r.id = t.resident_id
+       LEFT JOIN staff s ON s.id = t.assigned_to
+       WHERE t.status = 'escalated'
+       ORDER BY COALESCE(t.escalated_at, t.created_at) DESC
+       LIMIT 50`
+    );
+
+    const repeatFaults = await db.query(
+      `SELECT t.property_id, p.name AS property_name, t.zone, t.category,
+              COUNT(*) AS ticket_count,
+              MAX(t.created_at) AS last_ticket_at,
+              ra.last_alerted_at
+       FROM tickets t
+       JOIN properties p ON p.id = t.property_id
+       LEFT JOIN repeat_alerts ra
+         ON ra.property_id = t.property_id AND ra.zone = t.zone AND ra.category = t.category
+       WHERE t.created_at >= ?
+       GROUP BY t.property_id, p.name, t.zone, t.category, ra.last_alerted_at
+       HAVING COUNT(*) >= ?
+       ORDER BY ticket_count DESC, last_ticket_at DESC`,
+      [repeatSince, timers.repeatFaultThreshold]
+    );
+
+    const categoryBreakdown = await db.query(
+      `SELECT category, COUNT(*) AS cnt
+       FROM tickets
+       GROUP BY category
+       ORDER BY cnt DESC`
+    );
+
+    return res.json({
+      overview: {
+        open: Number(counts?.open_count || 0),
+        late: Number(counts?.late_count || 0),
+        escalated: Number(counts?.escalated_count || 0),
+        fixed: Number(counts?.fixed_count || 0),
+        pending_approvals: Number(pendingRow?.cnt || 0),
+        avg_rating: counts?.avg_rating ? Number(Number(counts.avg_rating).toFixed(2)) : null,
+        avg_resolution_minutes: counts?.avg_resolution_minutes ? Math.round(Number(counts.avg_resolution_minutes)) : null,
+      },
+      escalated_tickets: escalatedTickets,
+      repeat_faults: repeatFaults,
+      category_breakdown: categoryBreakdown,
+      window_days: timers.repeatFaultWindowDays,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // --- Tickets & Kipps retry queue visibility ---
 router.get('/tickets', async (req, res, next) => {
   try {
+    const where = ['1=1'];
+    const params = [];
+    if (req.query.status && TICKET_STATUSES.includes(req.query.status)) {
+      where.push('t.status = ?');
+      params.push(req.query.status);
+    }
+    if (req.query.priority && PRIORITIES.includes(req.query.priority)) {
+      where.push('t.priority = ?');
+      params.push(req.query.priority);
+    }
+    if (req.query.category && CATEGORIES.includes(req.query.category)) {
+      where.push('t.category = ?');
+      params.push(req.query.category);
+    }
+    if (req.query.search) {
+      const like = `%${safeText(req.query.search, 80)}%`;
+      where.push('(t.location LIKE ? OR t.description LIKE ? OR r.name LIKE ? OR t.zone LIKE ?)');
+      params.push(like, like, like, like);
+    }
+
     const rows = await db.query(
       `SELECT t.*, r.name AS resident_name, r.phone AS resident_phone,
               s.name AS technician_name, s.category AS technician_category
        FROM tickets t
        JOIN residents r ON r.id = t.resident_id
        LEFT JOIN staff s ON s.id = t.assigned_to
-       ORDER BY t.created_at DESC
-       LIMIT 200`
+       WHERE ${where.join(' AND ')}
+       ORDER BY FIELD(t.status, 'escalated', 'reopened', 'open', 'assigned', 'in_progress', 'resolved', 'closed'),
+                FIELD(t.priority, 'safety', 'urgent', 'normal'),
+                t.created_at DESC
+       LIMIT 200`,
+      params
     );
     return res.json({ tickets: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/tickets/:id', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new AppError(400, 'Invalid ticket id');
+
+    const rows = await db.query(
+      `SELECT t.*, r.name AS resident_name, r.phone AS resident_phone, r.identifier AS resident_identifier,
+              s.name AS technician_name, s.phone AS technician_phone, s.category AS technician_category,
+              p.name AS property_name, p.admin_label
+       FROM tickets t
+       JOIN residents r ON r.id = t.resident_id
+       JOIN properties p ON p.id = t.property_id
+       LEFT JOIN staff s ON s.id = t.assigned_to
+       WHERE t.id = ?
+       LIMIT 1`,
+      [id]
+    );
+    if (!rows.length) throw new AppError(404, 'Ticket not found');
+
+    const events = await db.query(
+      `SELECT id, event_type, note, created_at
+       FROM ticket_events
+       WHERE ticket_id = ?
+       ORDER BY id ASC`,
+      [id]
+    );
+    const callLogs = await db.query(
+      `SELECT id, phone, direction, kipps_call_id, outcome, created_at
+       FROM call_logs
+       WHERE ticket_id = ?
+       ORDER BY id ASC`,
+      [id]
+    );
+
+    return res.json({ ticket: rows[0], events, call_logs: callLogs });
   } catch (err) {
     return next(err);
   }

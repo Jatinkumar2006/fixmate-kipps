@@ -85,7 +85,7 @@ test('app protects /api/admin/* and serves /register & /admin with helmet header
 
     const adminPage = await makeRequest(server, 'GET', '/admin');
     assert.equal(adminPage.status, 200);
-    assert.match(adminPage.body, /Administrator Login/);
+    assert.match(adminPage.body, /Chief Warden Login/);
 
     // Input validation sweep on agent routes
     const authHeaders = { 'x-api-key': 'secret-test-agent-key' };

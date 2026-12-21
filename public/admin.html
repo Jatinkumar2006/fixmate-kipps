@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FixMate — Admin Console</title>
+  <title>FixMate — Chief Warden Dashboard</title>
   <link rel="stylesheet" href="/public/styles.css" />
 </head>
 <body>
@@ -12,11 +12,14 @@
       <a href="/admin" class="brand">
         <span class="brand-mark">F</span>
         <span>FixMate</span>
-        <span id="role-pill" class="badge badge-blue hidden">Chief Warden</span>
+        <span id="role-pill" class="badge badge-blue">Chief Warden</span>
       </a>
       <nav class="nav-links">
         <a href="/register" class="nav-link">Resident Registration</a>
-        <a href="/admin" class="nav-link active">Admin Console</a>
+        <a href="/admin" class="nav-link active">Dashboard</a>
+        <button type="button" id="pending-top-btn" class="btn btn-warning btn-sm hidden">
+          Pending approvals <span id="pending-top-count" class="pill-count">0</span>
+        </button>
         <button type="button" id="logout-btn" class="btn btn-secondary btn-sm hidden">Logout</button>
       </nav>
     </div>
@@ -26,8 +29,8 @@
     <!-- Login View -->
     <section id="login-view" class="card" style="max-width: 440px; margin: 32px auto;">
       <span class="hero-badge">Protected Console</span>
-      <h1>Administrator Login</h1>
-      <p class="subtitle">Sign in with your Chief Warden / manager phone or email.</p>
+      <h1>Chief Warden Login</h1>
+      <p class="subtitle">Sign in with your Chief Warden phone or email.</p>
 
       <div id="login-alert" class="alert hidden" role="alert"></div>
 
@@ -44,47 +47,127 @@
       </form>
     </section>
 
-    <!-- Authenticated Console -->
+    <!-- Authenticated Dashboard -->
     <section id="console-view" class="hidden">
       <div id="global-alert" class="alert hidden" role="alert"></div>
 
+      <!-- Overview Counts -->
       <div class="stats-grid">
-        <div class="stat-card">
+        <div class="stat-card stat-open">
+          <div class="stat-value" id="stat-open">0</div>
+          <div class="stat-label">Open Tickets</div>
+        </div>
+        <div class="stat-card stat-late">
+          <div class="stat-value" id="stat-late">0</div>
+          <div class="stat-label">Late / Overdue</div>
+        </div>
+        <div class="stat-card stat-escalated">
+          <div class="stat-value" id="stat-escalated">0</div>
+          <div class="stat-label">Escalated</div>
+        </div>
+        <div class="stat-card stat-fixed">
+          <div class="stat-value" id="stat-fixed">0</div>
+          <div class="stat-label">Fixed / Closed</div>
+        </div>
+        <div class="stat-card stat-pending">
           <div class="stat-value" id="stat-pending">0</div>
           <div class="stat-label">Pending Approvals</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value" id="stat-approved">0</div>
-          <div class="stat-label">Approved Residents</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value" id="stat-roster">0</div>
-          <div class="stat-label">Official Roster Rows</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value" id="stat-staff">0</div>
-          <div class="stat-label">Active Technicians</div>
         </div>
       </div>
 
       <div class="tabs">
-        <button type="button" class="tab-btn active" data-tab="residents">Approvals &amp; Residents</button>
+        <button type="button" class="tab-btn active" data-tab="overview">Tickets &amp; Alerts</button>
+        <button type="button" class="tab-btn" data-tab="residents">
+          Residents &amp; Approvals <span id="tab-pending-badge" class="pill-count hidden">0</span>
+        </button>
         <button type="button" class="tab-btn" data-tab="roster">Roster CSV Import</button>
         <button type="button" class="tab-btn" data-tab="staff">Technicians &amp; Escalation</button>
         <button type="button" class="tab-btn" data-tab="audit">Audit &amp; Call Logs</button>
       </div>
 
-      <!-- Tab: Residents -->
-      <div id="tab-residents" class="card">
+      <!-- Tab: Overview & Tickets -->
+      <div id="tab-overview">
+        <div class="split-grid" style="margin-bottom: 18px;">
+          <div class="card" style="margin-bottom: 0;">
+            <h2>Escalated Tickets</h2>
+            <div id="escalated-list"></div>
+          </div>
+          <div class="card" style="margin-bottom: 0;">
+            <h2>Repeat-Fault Zones (30 days)</h2>
+            <div id="repeat-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
+            <h2 style="margin:0;">All Tickets</h2>
+            <div class="actions-group">
+              <button type="button" id="run-scheduler-btn" class="btn btn-secondary btn-sm">Run Follow-up Tick</button>
+              <button type="button" id="refresh-dashboard-btn" class="btn btn-primary btn-sm">Refresh</button>
+            </div>
+          </div>
+
+          <div class="filters-bar">
+            <select id="ticket-filter-status">
+              <option value="">All Statuses</option>
+              <option value="open">Open</option>
+              <option value="assigned">Assigned</option>
+              <option value="in_progress">In progress</option>
+              <option value="reopened">Reopened</option>
+              <option value="escalated">Escalated</option>
+              <option value="resolved">Resolved</option>
+              <option value="closed">Closed</option>
+            </select>
+            <select id="ticket-filter-priority">
+              <option value="">All Priorities</option>
+              <option value="safety">Safety</option>
+              <option value="urgent">Urgent</option>
+              <option value="normal">Normal</option>
+            </select>
+            <select id="ticket-filter-category">
+              <option value="">All Categories</option>
+              <option value="electrical">electrical</option>
+              <option value="plumbing">plumbing</option>
+              <option value="wifi">wifi</option>
+              <option value="carpentry">carpentry</option>
+              <option value="cleaning">cleaning</option>
+              <option value="other">other</option>
+            </select>
+            <input type="text" id="ticket-filter-search" placeholder="Search room, issue, resident" />
+            <button type="button" id="apply-ticket-filters-btn" class="btn btn-secondary btn-sm">Filter</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>Status</th>
+                  <th>Priority</th>
+                  <th>Category</th>
+                  <th>Location</th>
+                  <th>Technician</th>
+                  <th>Due</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="tickets-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab: Residents & Approvals -->
+      <div id="tab-residents" class="card hidden">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
-          <h2 style="margin:0;">Resident Approvals</h2>
+          <h2 style="margin:0;">Residents &amp; Kipps Contact Sync</h2>
           <button type="button" id="bulk-approve-btn" class="btn btn-success btn-sm">Bulk Approve Roster-Matched</button>
         </div>
 
         <div class="filters-bar">
           <select id="filter-status">
             <option value="">All Statuses</option>
-            <option value="pending" selected>Pending</option>
+            <option value="pending">Pending</option>
             <option value="approved">Approved</option>
             <option value="rejected">Rejected</option>
             <option value="blocked">Blocked</option>
@@ -106,7 +189,7 @@
                 <th>Resident</th>
                 <th>ID &amp; Location</th>
                 <th>Verification</th>
-                <th>Status &amp; Kipps</th>
+                <th>Approval &amp; Kipps Stage / Tags</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -202,6 +285,7 @@
             <thead>
               <tr>
                 <th>Time</th>
+                <th>Ticket</th>
                 <th>Direction</th>
                 <th>Phone</th>
                 <th>Call ID</th>
@@ -214,6 +298,21 @@
       </div>
     </section>
   </main>
+
+  <!-- Ticket Detail Timeline Modal -->
+  <div id="ticket-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <h2 id="tm-title" style="margin:0;">Ticket Details</h2>
+        <button type="button" id="tm-close-btn" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div id="tm-meta" style="margin-top:12px;"></div>
+      <h3 style="margin:18px 0 6px; font-size:1rem;">Event Timeline</h3>
+      <ul id="tm-timeline" class="timeline"></ul>
+      <h3 style="margin:18px 0 6px; font-size:1rem;">Call Logs</h3>
+      <div id="tm-calls"></div>
+    </div>
+  </div>
 
   <!-- Edit & Approve Modal -->
   <div id="edit-modal" class="modal-backdrop hidden">
