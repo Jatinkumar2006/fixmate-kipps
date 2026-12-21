@@ -1,0 +1,51 @@
+services:
+  - type: web
+    name: fixmate-kipps
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_MODE
+        value: "true"
+      - key: MOCK_CALLS
+        value: "true"
+      - key: ACTIVE_CHANNEL
+        value: voice
+      - key: KIPPS_BASE_URL
+        value: https://backend.kipps.ai
+      - key: KIPPS_AUTH_PREFIX
+        value: none
+      - key: PUBLIC_URL
+        sync: false
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_NAME
+        value: fixmate
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: AGENT_API_KEY
+        generateValue: true
+      - key: GUARDIAN_HASH_SALT
+        generateValue: true
+      - key: KIPPS_API_KEY
+        sync: false
+      - key: KIPPS_ORG_ID
+        sync: false
+      - key: KIPPS_OUTBOUND_CAMPAIGN_UUID
+        sync: false
+      - key: SEED_ADMIN_EMAIL
+        value: warden@mbmhostel.edu.in
+      - key: SEED_ADMIN_PHONE
+        value: "+919829000001"
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
