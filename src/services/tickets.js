@@ -560,10 +560,431 @@ function createTicketService({
     };
   }
 
+  /**
+   * Build concise chronological history summary from ticket_events for admin escalations.
+   */
+  async function buildTicketHistorySummary(ticketId) {
+    const events = await db.query(
+      'SELECT event_type, note, created_at FROM ticket_events WHERE ticket_id = ? ORDER BY id ASC LIMIT 25',
+      [ticketId]
+    );
+    if (!events.length) return 'No events recorded.';
+    return events
+      .map((e) => `${e.event_type}${e.note ? `: ${e.note}` : ''}`)
+      .join(' | ')
+      .slice(0, 700);
+  }
+
+  /**
+   * Load full ticket joined with resident, assigned technician, and property details.
+   */
+  async function loadTicketFull(ticketId) {
+    const rows = await db.query(
+      `SELECT t.*,
+              r.name AS resident_name, r.phone AS resident_phone, r.identifier AS resident_identifier,
+              r.block_or_building, r.room_or_flat, r.kipps_contact_id AS resident_kipps_contact_id,
+              s.name AS technician_name, s.phone AS technician_phone, s.category AS technician_category,
+              p.name AS property_name, p.admin_label, p.admin_phone
+       FROM tickets t
+       JOIN residents r ON r.id = t.resident_id
+       JOIN properties p ON p.id = t.property_id
+       LEFT JOIN staff s ON s.id = t.assigned_to
+       WHERE t.id = ?
+       LIMIT 1`,
+      [ticketId]
+    );
+    return rows[0] || null;
+  }
+
+  async function syncResidentStageForTicket(ticket, stage, extraTags = [], extraFields = {}) {
+    return kippsSync.syncContactSafe({
+      entityType: 'ticket',
+      entityId: ticket.id,
+      phone: ticket.resident_phone,
+      name: ticket.resident_name,
+      upsertPayload: {
+        existingContactId: ticket.resident_kipps_contact_id || null,
+        stage,
+        addTags: ['approved-resident', ticket.category, ticket.priority, ...extraTags],
+        customFields: {
+          role: 'resident',
+          property: ticket.property_name,
+          block: ticket.block_or_building,
+          room: ticket.room_or_flat,
+          zone: ticket.zone,
+          last_ticket_id: String(ticket.id),
+          category: ticket.category,
+          priority: ticket.priority,
+          ...extraFields,
+        },
+        source: ticket.channel === 'whatsapp' ? 'WHATSAPP' : 'VOICE_CALL',
+      },
+    });
+  }
+
+  /**
+   * update_ticket (technician or admin only).
+   * Strict ownership check: technician can only update tickets assigned to them.
+   */
+  async function updateTicket({ phone, ticketId, status, note = '' }) {
+    const ctx = await getContext(phone);
+    if (!ctx.allowed || (ctx.role !== 'technician' && ctx.role !== 'admin')) {
+      return {
+        ok: false,
+        allowed: false,
+        message: 'Sirf assigned technician ya admin ticket update kar sakte hain.',
+      };
+    }
+
+    const id = Number(ticketId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new AppError(400, 'Valid ticket_id is required', 'INVALID_TICKET_ID');
+    }
+    const nextStatus = String(status || '').trim().toLowerCase();
+    if (!['in_progress', 'resolved'].includes(nextStatus)) {
+      throw new AppError(400, "Status must be 'in_progress' or 'resolved'", 'INVALID_STATUS');
+    }
+
+    const ticket = await loadTicketFull(id);
+    if (!ticket) {
+      return { ok: false, allowed: true, message: `Ticket #${id} nahi mila.` };
+    }
+    if (ctx.role === 'technician' && ticket.assigned_to !== ctx.technician.id) {
+      return { ok: false, allowed: false, message: 'Yeh ticket aapko assigned nahi hai.' };
+    }
+
+    const cleanNote = safeText(note, 300);
+    const now = new Date();
+    if (nextStatus === 'resolved') {
+      await db.query(
+        "UPDATE tickets SET status = 'resolved', resolved_at = ? WHERE id = ?",
+        [now, id]
+      );
+    } else {
+      await db.query("UPDATE tickets SET status = 'in_progress' WHERE id = ?", [id]);
+    }
+
+    await addTicketEvent(
+      id,
+      nextStatus === 'resolved' ? 'resolved' : 'in_progress',
+      `${ctx.role} (${ctx.role === 'technician' ? ctx.technician.name : ctx.user.name}): ${cleanNote || nextStatus}`
+    );
+
+    const stage = TICKET_STATUS_TO_STAGE[nextStatus];
+    const kippsSyncRes = await syncResidentStageForTicket(ticket, stage);
+
+    let residentPrompt = null;
+    if (nextStatus === 'resolved') {
+      residentPrompt = await activeChannel.askResidentConfirmation({
+        ticket: { ...ticket, status: nextStatus },
+        resident: { name: ticket.resident_name, phone: ticket.resident_phone },
+      });
+      await addTicketEvent(
+        id,
+        'confirmation_requested',
+        `Asked resident confirmation via ${activeChannel.name} (${residentPrompt.outcome})`
+      );
+    }
+
+    return {
+      ok: true,
+      allowed: true,
+      ticket_id: id,
+      status: nextStatus,
+      stage,
+      kipps_sync: kippsSyncRes,
+      resident_prompt: residentPrompt,
+      message: nextStatus === 'resolved'
+        ? `Ticket #${id} resolved mark ho gaya hai. Resident se confirmation liya ja raha hai.`
+        : `Ticket #${id} in progress mark ho gaya hai. Shukriya!`,
+    };
+  }
+
+  /**
+   * confirm_ticket (resident owner or admin).
+   * - confirmed=true  -> status='closed', stage='Closed'
+   * - confirmed=false -> reopen_count+1; 1st reopen='reopened', 2nd reopen='escalated' (+ full history + admin call!)
+   * - optional rating (1-5) saved on ticket + synced to Kipps Contact `last_rating`.
+   */
+  async function confirmTicket({ phone, ticketId, confirmed = null, rating = null, note = '' }) {
+    const ctx = await getContext(phone);
+    if (!ctx.allowed || (ctx.role !== 'resident' && ctx.role !== 'admin')) {
+      return {
+        ok: false,
+        allowed: false,
+        message: ctx.allowed ? 'Sirf resident ya admin ticket confirm kar sakte hain.' : ctx.message,
+      };
+    }
+
+    const id = Number(ticketId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new AppError(400, 'Valid ticket_id is required', 'INVALID_TICKET_ID');
+    }
+
+    const ticket = await loadTicketFull(id);
+    if (!ticket) {
+      return { ok: false, allowed: true, message: `Ticket #${id} nahi mila.` };
+    }
+    if (ctx.role === 'resident' && ticket.resident_id !== ctx.resident.id) {
+      return { ok: false, allowed: false, message: 'Yeh ticket aapka nahi hai.' };
+    }
+
+    const cleanNote = safeText(note, 300);
+    const hasRating = rating !== null && rating !== undefined && rating !== '';
+    let parsedRating = null;
+    if (hasRating) {
+      parsedRating = Number(rating);
+      if (!Number.isInteger(parsedRating) || parsedRating < 1 || parsedRating > 5) {
+        throw new AppError(400, 'Rating must be an integer between 1 and 5', 'INVALID_RATING');
+      }
+      await db.query('UPDATE tickets SET rating = ? WHERE id = ?', [parsedRating, id]);
+      await addTicketEvent(id, 'rating_received', `Resident rated ${parsedRating}/5${cleanNote ? ` - ${cleanNote}` : ''}`);
+    }
+
+    const timers = getTimers(cfg.demoMode);
+    let nextStatus = ticket.status;
+    let nextReopenCount = Number(ticket.reopen_count || 0);
+    let escalated = false;
+    let escalationCall = null;
+    let techNotify = null;
+    let message = '';
+
+    if (confirmed === true) {
+      nextStatus = 'closed';
+      await db.query("UPDATE tickets SET status = 'closed', closed_at = ? WHERE id = ?", [new Date(), id]);
+      await addTicketEvent(id, 'closed', `Resident confirmed fixed${cleanNote ? `: ${cleanNote}` : ''}`);
+      message = parsedRating
+        ? `Shukriya! Ticket #${id} band ho gaya hai aur aapki ${parsedRating}/5 rating save ho gayi hai.`
+        : `Shukriya! Ticket #${id} band ho gaya hai.`;
+    } else if (confirmed === false) {
+      nextReopenCount = Number(ticket.reopen_count || 0) + 1;
+      if (nextReopenCount >= timers.maxReopensBeforeEscalation) {
+        nextStatus = 'escalated';
+        escalated = true;
+        await db.query(
+          "UPDATE tickets SET status = 'escalated', reopen_count = ?, escalated_at = ? WHERE id = ?",
+          [nextReopenCount, new Date(), id]
+        );
+        await addTicketEvent(
+          id,
+          'escalated',
+          `Escalated automatically after ${nextReopenCount} reopens${cleanNote ? `: ${cleanNote}` : ''}`
+        );
+        const history = await buildTicketHistorySummary(id);
+        if (ticket.admin_phone) {
+          escalationCall = await voiceFallback.notifyEscalation({
+            ticket: { ...ticket, status: 'escalated', reopen_count: nextReopenCount },
+            adminPhone: ticket.admin_phone,
+            adminLabel: ticket.admin_label || 'Chief Warden',
+            summary: `Reopened ${nextReopenCount} times. History: ${history}`,
+          });
+          await addTicketEvent(id, 'admin_voice_alert', `Reopen escalation call (${escalationCall.outcome})`);
+        }
+        message = `Maaf kijiye. Ticket #${id} dusri baar reopen hua hai, isliye turant ${ticket.admin_label || 'Chief Warden'} ko full history ke saath escalate kar diya gaya hai.`;
+      } else {
+        nextStatus = 'reopened';
+        await db.query(
+          "UPDATE tickets SET status = 'reopened', reopen_count = ?, resolved_at = NULL WHERE id = ?",
+          [nextReopenCount, id]
+        );
+        await addTicketEvent(id, 'reopened', `Reopened (#${nextReopenCount})${cleanNote ? `: ${cleanNote}` : ''}`);
+        if (ticket.technician_phone) {
+          techNotify = await activeChannel.notifyTechnicianAssigned({
+            ticket: { ...ticket, status: 'reopened', description: `REOPENED: ${ticket.description}` },
+            technician: { name: ticket.technician_name, phone: ticket.technician_phone },
+            resident: { name: ticket.resident_name, phone: ticket.resident_phone },
+          });
+          await addTicketEvent(id, 'technician_notified', `Re-notified technician (${techNotify.outcome})`);
+        }
+        message = `Ticket #${id} reopen ho gaya hai. Technician ko dobara inform kar diya gaya hai.`;
+      }
+    } else if (parsedRating !== null) {
+      message = `Aapki ${parsedRating}/5 rating Ticket #${id} ke liye save ho gayi hai. Shukriya!`;
+    } else {
+      throw new AppError(400, 'Provide confirmed (true/false) or rating (1-5)', 'MISSING_ACTION');
+    }
+
+    const stage = TICKET_STATUS_TO_STAGE[nextStatus] || 'Closed';
+    const extraFields = parsedRating !== null ? { last_rating: String(parsedRating) } : {};
+    const extraTags = escalated ? ['escalated'] : [];
+    const kippsSyncRes = await syncResidentStageForTicket(ticket, stage, extraTags, extraFields);
+
+    return {
+      ok: true,
+      allowed: true,
+      ticket_id: id,
+      status: nextStatus,
+      reopen_count: nextReopenCount,
+      rating: parsedRating,
+      escalated,
+      stage,
+      kipps_sync: kippsSyncRes,
+      escalation_call: escalationCall,
+      technician_notification: techNotify,
+      message,
+    };
+  }
+
+  /**
+   * escalate_ticket (resident owner, assigned technician, or admin).
+   * Used for angry caller, failed understanding twice, safety, or manual escalation.
+   */
+  async function escalateTicket({ phone, ticketId = null, reason = 'manual_escalation' }) {
+    const ctx = await getContext(phone);
+    const cleanReason = safeText(reason, 250) || 'manual_escalation';
+
+    if (!ctx.allowed) {
+      return { ok: false, allowed: false, message: ctx.message };
+    }
+
+    // Call-level handoff without an existing ticket ID
+    if (!ticketId) {
+      const propertyRows = await db.query(
+        'SELECT id, admin_label, admin_phone FROM properties WHERE id = ? LIMIT 1',
+        [ctx.resident?.property_id || ctx.technician?.property_id || ctx.user?.property_id || 1]
+      );
+      const prop = propertyRows[0];
+      let handoffCall = null;
+      if (prop?.admin_phone) {
+        handoffCall = await voiceFallback.notifyEscalation({
+          ticket: { id: 0, priority: 'urgent', location: ctx.resident?.room_or_flat || 'Call', zone: ctx.resident?.zone || 'General' },
+          adminPhone: prop.admin_phone,
+          adminLabel: prop.admin_label || 'Chief Warden',
+          summary: `Call handoff (${cleanReason}) from ${ctx.phone}`,
+        });
+      }
+      return {
+        ok: true,
+        allowed: true,
+        escalated: true,
+        handoff: true,
+        reason: cleanReason,
+        escalation_call: handoffCall,
+        message: `Main aapki call turant ${prop?.admin_label || 'Chief Warden'} ko escalate kar raha hoon.`,
+      };
+    }
+
+    const id = Number(ticketId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new AppError(400, 'Valid ticket_id is required', 'INVALID_TICKET_ID');
+    }
+
+    const ticket = await loadTicketFull(id);
+    if (!ticket) {
+      return { ok: false, allowed: true, message: `Ticket #${id} nahi mila.` };
+    }
+    if (ctx.role === 'resident' && ticket.resident_id !== ctx.resident.id) {
+      return { ok: false, allowed: false, message: 'Yeh ticket aapka nahi hai.' };
+    }
+    if (ctx.role === 'technician' && ticket.assigned_to !== ctx.technician.id) {
+      return { ok: false, allowed: false, message: 'Yeh ticket aapko assigned nahi hai.' };
+    }
+
+    await db.query(
+      "UPDATE tickets SET status = 'escalated', escalated_at = ? WHERE id = ?",
+      [new Date(), id]
+    );
+    await addTicketEvent(id, 'escalated', `Escalated by ${ctx.role}: ${cleanReason}`);
+
+    const history = await buildTicketHistorySummary(id);
+    let escalationCall = null;
+    if (ticket.admin_phone) {
+      escalationCall = await voiceFallback.notifyEscalation({
+        ticket: { ...ticket, status: 'escalated' },
+        adminPhone: ticket.admin_phone,
+        adminLabel: ticket.admin_label || 'Chief Warden',
+        summary: `Reason: ${cleanReason}. History: ${history}`,
+      });
+      await addTicketEvent(id, 'admin_voice_alert', `Escalation voice call (${escalationCall.outcome})`);
+    }
+
+    const kippsSyncRes = await syncResidentStageForTicket(ticket, 'Escalated', ['escalated']);
+
+    return {
+      ok: true,
+      allowed: true,
+      ticket_id: id,
+      status: 'escalated',
+      stage: 'Escalated',
+      reason: cleanReason,
+      kipps_sync: kippsSyncRes,
+      escalation_call: escalationCall,
+      message: `Ticket #${id} ko ${ticket.admin_label || 'Chief Warden'} ke paas escalate kar diya gaya hai.`,
+    };
+  }
+
+  /**
+   * Plain-JSON post-call webhook fallback (`POST /api/agent/post_call_webhook`).
+   * Used when the Kipps voicebot cannot call custom HTTP tools live during the call.
+   * Idempotent on `call_id` / `room_name` / `phone_call_id`.
+   */
+  async function handlePostCallWebhook(payload = {}) {
+    const rawCallId = payload.call_id || payload.phone_call_id || payload.room_name || null;
+    const callId = rawCallId ? String(rawCallId).trim().slice(0, 120) : null;
+    const phone = payload.caller_number || payload.from_phone_number || payload.phone || payload.end_user_number || '';
+
+    // Idempotency check: if we already processed this call_id with a ticket, return it
+    if (callId) {
+      const existingLogs = await db.query(
+        'SELECT ticket_id FROM call_logs WHERE kipps_call_id = ? AND ticket_id IS NOT NULL LIMIT 1',
+        [callId]
+      );
+      if (existingLogs.length > 0) {
+        return {
+          ok: true,
+          idempotent_replay: true,
+          created: false,
+          ticket_id: existingLogs[0].ticket_id,
+          call_id: callId,
+          message: `Call ${callId} already processed as Ticket #${existingLogs[0].ticket_id}.`,
+        };
+      }
+    }
+
+    // Extract description from summary or transcript (supports string or array of turns)
+    let description = payload.transcript_summary || payload.summary || payload.description || payload.complaint || '';
+    if (!description && payload.call_transcript) {
+      if (typeof payload.call_transcript === 'string') {
+        description = payload.call_transcript;
+      } else if (Array.isArray(payload.call_transcript)) {
+        const userTurns = payload.call_transcript
+          .filter((t) => !t.role || String(t.role).toLowerCase() === 'user')
+          .map((t) => t.text || t.content || t.message || '')
+          .filter(Boolean);
+        description = userTurns.join(' ');
+      }
+    }
+
+    const result = await createTicket({
+      phone,
+      description: String(description || '').trim(),
+      category: payload.category || null,
+      priority: payload.priority || null,
+      location: payload.location || null,
+      zone: payload.zone || null,
+      channel: 'voice',
+      callId,
+    });
+
+    return {
+      ...result,
+      via: 'post_call_webhook',
+      call_id: callId,
+      idempotent_replay: false,
+    };
+  }
+
   return {
     getContext,
     createTicket,
     getTicketStatus,
+    updateTicket,
+    confirmTicket,
+    escalateTicket,
+    handlePostCallWebhook,
+    buildTicketHistorySummary,
+    loadTicketFull,
+    syncResidentStageForTicket,
     pickTechnician,
     findDuplicateOpenTicket,
     checkRepeatFault,

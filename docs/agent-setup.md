@@ -1,0 +1,210 @@
+# FixMate — Kipps.AI Agent Setup Guide (Voicebot Primary)
+
+> Channel status: Primary demo channel is **Kipps Voicebot (phone call)**. WhatsApp stays supported behind `ACTIVE_CHANNEL=whatsapp` once Meta display-name approval (error 131037) completes. Confirm with `tech@kipps.ai` that Contacts + Voice agent satisfies the dual-channel rule.
+
+---
+
+## 1. Voicebot System Prompt (Paste into Kipps Dashboard)
+
+```text
+You are FixMate, the friendly maintenance-complaint phone assistant for MBM Boys Hostel, Jodhpur (also supports housing societies and offices).
+
+LANGUAGE RULES:
+- Speak naturally in Hindi, English, or Hinglish — match the caller's language.
+- This is a PHONE CALL: keep every reply SHORT (1 to 2 sentences), clear, spoken-style, and polite. Do NOT read bullet lists, JSON, markdown, or long IDs.
+
+CRITICAL FIRST STEP:
+- ALWAYS call `get_context` FIRST with the caller's phone number before answering any complaint or updating any ticket.
+- If `get_context` returns `allowed: false`, politely speak the exact message returned by the tool and DO NOT create any ticket.
+
+BEHAVIOUR BY CALLER ROLE:
+1. Approved resident:
+   - Ask at most 2 short questions to understand the problem and exact room/location.
+   - Call `create_ticket` with the complaint description, inferred category, and priority.
+   - NEVER invent technician names, ticket numbers, or ETAs. ALWAYS read back the exact ticket number, technician name, and ETA returned by `create_ticket`.
+   - For status checks, call `get_ticket_status`.
+   - To confirm whether a resolved ticket is fixed ("haan" / "nahi") or give a 1-to-5 rating, call `confirm_ticket`.
+2. Technician:
+   - You can mark an assigned ticket `in_progress` ("aa raha hu") or `resolved` ("done") using `update_ticket`.
+   - Always confirm the ticket number before updating.
+3. Admin (Chief Warden / Society Manager / Facility Manager):
+   - Provide open/ticket status summaries using `get_ticket_status`.
+
+SAFETY & ESCALATION (HIGHEST PRIORITY):
+- If the caller mentions sparking, short circuit, electric shock, gas smell, gas leak, fire, smoke, water flooding near electricity, or someone stuck in a lift: immediately call `create_ticket` with `priority: "safety"` and tell them calmly to stay away because the Chief Warden is being alerted immediately.
+- If the caller is angry/shouting OR if you fail to understand them twice in a row: call `escalate_ticket` (reason `angry_caller` or `failed_understanding_twice`) and hand off to a human.
+```
+
+### Recommended Kipps Voicebot Settings
+- **Language:** Hindi / English (Hinglish auto-switch if supported by your STT model).
+- **STT Keywords:** `fan, pankha, light, bulb, switch, sparking, nal, leak, paani, wifi, router, exam, bed, darwaza, safai, gas smell, aa raha hu, haan, nahi, done, Ticket`.
+- **Agent Handoff:** Enable Kipps' built-in Agent Handoff / Call Transfer rule pointing to the Chief Warden's phone number for angry callers or emergencies.
+
+---
+
+## 2. Custom Tool / Function Definitions
+
+Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBLIC_URL>` with your tunnel/deployed URL and `<AGENT_API_KEY>` with the value of `AGENT_API_KEY` in `.env`).
+
+**Common settings for every tool:**
+- **Method:** `POST`
+- **Headers:**
+  - `Content-Type: application/json`
+  - `x-api-key: <AGENT_API_KEY>`
+
+### 2.1 `get_context`
+- **URL:** `https://<PUBLIC_URL>/api/agent/get_context`
+- **Description:** Always call FIRST to check caller identity, role (`resident`, `technician`, `admin`), approval status, and active tickets.
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Caller mobile number in E.164 or 10-digit Indian format" }
+  },
+  "required": ["phone"]
+}
+```
+
+### 2.2 `create_ticket`
+- **URL:** `https://<PUBLIC_URL>/api/agent/create_ticket`
+- **Description:** Create a maintenance ticket for an approved resident. De-duplicates open same-category tickets, assigns technician, computes ETA, syncs Kipps Contact stage/tags.
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Caller phone number" },
+    "description": { "type": "string", "description": "Short summary of the complaint in caller's words" },
+    "category": {
+      "type": "string",
+      "enum": ["electrical", "plumbing", "wifi", "carpentry", "cleaning", "other"]
+    },
+    "priority": {
+      "type": "string",
+      "enum": ["normal", "urgent", "safety"]
+    },
+    "location": { "type": "string", "description": "Optional specific room/area if different from resident's room" },
+    "channel": { "type": "string", "enum": ["voice", "whatsapp", "web"] },
+    "call_id": { "type": "string", "description": "Optional Kipps call/room ID" }
+  },
+  "required": ["phone", "description"]
+}
+```
+
+### 2.3 `get_ticket_status`
+- **URL:** `https://<PUBLIC_URL>/api/agent/get_ticket_status`
+- **Description:** Check status and ETA of the caller's ticket(s). Ownership-checked.
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Caller phone number" },
+    "ticket_id": { "type": "integer", "description": "Optional specific ticket number" }
+  },
+  "required": ["phone"]
+}
+```
+
+### 2.4 `update_ticket` (Technician / Admin)
+- **URL:** `https://<PUBLIC_URL>/api/agent/update_ticket`
+- **Description:** Update an assigned ticket to `in_progress` ("aa raha hu") or `resolved` ("done").
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Technician or admin phone number" },
+    "ticket_id": { "type": "integer", "description": "Ticket number" },
+    "status": { "type": "string", "enum": ["in_progress", "resolved"] },
+    "note": { "type": "string", "description": "Optional update note" }
+  },
+  "required": ["phone", "ticket_id", "status"]
+}
+```
+
+### 2.5 `confirm_ticket` (Resident)
+- **URL:** `https://<PUBLIC_URL>/api/agent/confirm_ticket`
+- **Description:** Resident confirms if resolved ticket is fixed (`confirmed: true` closes, `false` reopens; 2nd reopen escalates) and/or submits a 1-to-5 rating.
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Resident phone number" },
+    "ticket_id": { "type": "integer", "description": "Ticket number" },
+    "confirmed": { "type": "boolean", "description": "true if fixed (haan), false if not fixed (nahi)" },
+    "rating": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Optional satisfaction rating 1-5" },
+    "note": { "type": "string", "description": "Optional feedback" }
+  },
+  "required": ["phone", "ticket_id"]
+}
+```
+
+### 2.6 `escalate_ticket`
+- **URL:** `https://<PUBLIC_URL>/api/agent/escalate_ticket`
+- **Description:** Escalate a ticket or call immediately to the Chief Warden (e.g. angry caller, failed understanding twice, safety concern).
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Caller phone number" },
+    "ticket_id": { "type": "integer", "description": "Optional existing ticket ID" },
+    "reason": {
+      "type": "string",
+      "description": "angry_caller, failed_understanding_twice, safety, or custom explanation"
+    }
+  },
+  "required": ["phone"]
+}
+```
+
+---
+
+## 3. Fallback If Kipps Voicebot Cannot Call Custom HTTP Tools
+
+Per [kipps-notes.md](file:///d:/fixmate%20project/docs/kipps-notes.md), the Kipps OpenAPI exposes `GET /speech/voicebot-functions/{id}/` as read-only (no write API for custom functions). If your Kipps plan/UI does not allow custom HTTP tool calls directly during a live call, use **Fallback A** (built into FixMate):
+
+### Fallback A — Plain-JSON Post-Call Webhook (Built-in!)
+Set `Voicebot.webhook_url` in the Kipps dashboard (or via `PATCH /speech/voicebot/{id}/`) to:
+```text
+POST https://<PUBLIC_URL>/api/agent/post_call_webhook
+Header: x-api-key: <AGENT_API_KEY>
+```
+Accepted plain-JSON fields (flexible names supported, idempotent on `call_id` / `room_name`):
+```json
+{
+  "call_id": "kipps-room-123",
+  "caller_number": "+919829200001",
+  "transcript_summary": "mere room 214 ka fan kharab hai",
+  "category": "electrical",
+  "priority": "normal"
+}
+```
+Also works if Kipps sends `from_phone_number`, `phone_number`, `summary`, or `call_transcript` (string or array of `{ role, text }` turns). It runs the exact same access control, classification, de-dup, assignment, Contact sync, retry queue, and `MOCK_CALLS` notification logic.
+
+### Fallback B — n8n / Zapier Bridge
+Receive the Kipps post-call webhook or Campaign workflow node in n8n/Zapier, attach header `x-api-key: <AGENT_API_KEY>`, and forward the JSON to `https://<PUBLIC_URL>/api/agent/create_ticket` (or `/post_call_webhook`).
+
+---
+
+## 4. Local Tunnel Setup (Testing Live Calls)
+
+### Option 1: Cloudflare Tunnel (recommended, no interstitial page)
+```bash
+cloudflared tunnel --url http://localhost:3000
+```
+Copy the printed `https://xxxx.trycloudflare.com` URL as `<PUBLIC_URL>`.
+
+### Option 2: ngrok
+```bash
+ngrok http 3000
+```
+Copy the printed `https://xxxx.ngrok-free.app` URL as `<PUBLIC_URL>`.
+
+### After Deploying (Render / Railway)
+1. Replace `<PUBLIC_URL>` in all Kipps tool URLs and `Voicebot.webhook_url`.
+2. Set `PUBLIC_URL=https://your-deployed-url` in production `.env`.
+3. Confirm `POST /api/agent/get_context` returns `401` without `x-api-key` and `200` with it.

@@ -8,6 +8,7 @@ const { safeText } = require('../utils/csv');
 const { AppError } = require('../middleware/errors');
 const { CATEGORIES } = require('../utils/rules');
 const kippsSync = require('../services/kippsSync');
+const scheduler = require('../services/scheduler');
 
 const router = express.Router();
 
@@ -304,6 +305,15 @@ router.get('/sync-queue', async (req, res, next) => {
 router.post('/sync-queue/retry', async (req, res, next) => {
   try {
     const result = await kippsSync.processSyncQueue({ limit: 25 });
+    return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/scheduler/run', async (req, res, next) => {
+  try {
+    const result = await scheduler.runTick(new Date());
     return res.json(result);
   } catch (err) {
     return next(err);

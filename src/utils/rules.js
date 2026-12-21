@@ -141,6 +141,7 @@ const URGENT_KEYWORDS = [
   'burst pipe',
   'main switch',
   'no light',
+  'light nahi',
   'dark',
   'toilet blocked',
   'overflow',

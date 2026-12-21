@@ -106,8 +106,11 @@ CREATE TABLE IF NOT EXISTS tickets (
   assigned_to INT NULL,
   due_at DATETIME NOT NULL,
   reminder_sent_at DATETIME NULL,
+  voice_fallback_sent_at DATETIME NULL,
   escalated_at DATETIME NULL,
   resolved_at DATETIME NULL,
+  closed_at DATETIME NULL,
+  rating_requested_at DATETIME NULL,
   reopen_count INT NOT NULL DEFAULT 0,
   rating TINYINT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -149,6 +152,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_audit_log_created (created_at),
   CONSTRAINT fk_audit_log_actor FOREIGN KEY (actor_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Tracks repeat-fault admin alerts so each (property, zone, category) alerts at most once per 7 days.
+CREATE TABLE IF NOT EXISTS repeat_alerts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  property_id INT NOT NULL,
+  zone VARCHAR(80) NOT NULL,
+  category ENUM('electrical', 'plumbing', 'wifi', 'carpentry', 'cleaning', 'other') NOT NULL,
+  ticket_count INT NOT NULL DEFAULT 0,
+  last_alerted_at DATETIME NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_repeat_alert_zone_cat (property_id, zone, category),
+  CONSTRAINT fk_repeat_alerts_property FOREIGN KEY (property_id) REFERENCES properties(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Failure-safe retry queue so no Kipps Contact sync is ever lost when Kipps is down.
