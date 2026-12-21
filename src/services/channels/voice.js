@@ -86,6 +86,23 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
+  async function notifyRepeatFault({ zone, category, count, windowDays = 30, adminPhone, adminLabel = 'Chief Warden' }) {
+    const message = `Repeat fault: ${count} ${category} tickets in ${zone} within ${windowDays} days.`;
+    return sendNotification({
+      phone: adminPhone,
+      recipientName: adminLabel,
+      message,
+      ticketId: null,
+      context: {
+        event: 'repeat_fault_alert',
+        zone,
+        category,
+        ticket_count: count,
+        window_days: windowDays,
+      },
+    });
+  }
+
   async function askResidentConfirmation({ ticket, resident }) {
     const message = `Namaste ${resident.name}. Ticket ${ticket.id} (${ticket.category}) resolved mark hua hai. Kya kaam theek hua? Haan ya nahi boliye.`;
     return sendNotification({
@@ -114,6 +131,7 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     notifyTechnicianAssigned,
     sendReminder,
     notifyEscalation,
+    notifyRepeatFault,
     askResidentConfirmation,
     askResidentRating,
   };

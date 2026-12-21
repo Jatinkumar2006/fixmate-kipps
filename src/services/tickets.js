@@ -596,27 +596,83 @@ function createTicketService({
     return rows[0] || null;
   }
 
-  async function syncResidentStageForTicket(ticket, stage, extraTags = [], extraFields = {}) {
+  /**
+   * Compute and sync Kipps Contact stage & tags from the resident's LATEST ACTIVE ticket
+   * (never overwritten by a closed ticket while another ticket is still active).
+   * If no active ticket exists: uses "Closed" if the resident has any closed ticket, else "Registered".
+   */
+  async function syncResidentStageForTicket(ticket, fallbackStage, extraTags = [], extraFields = {}) {
+    let activeRows = [];
+    try {
+      activeRows = await db.query(
+        `SELECT id, category, priority, status, zone
+         FROM tickets
+         WHERE resident_id = ? AND status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated')
+         ORDER BY id DESC
+         LIMIT 1`,
+        [ticket.resident_id]
+      );
+    } catch {
+      activeRows = [];
+    }
+
+    let sourceTicket = activeRows[0] || null;
+    let resolvedStage;
+    let tags;
+    let customFields;
+
+    if (sourceTicket) {
+      resolvedStage = TICKET_STATUS_TO_STAGE[sourceTicket.status] || fallbackStage;
+      tags = ['approved-resident', sourceTicket.category, sourceTicket.priority, ...extraTags];
+      if (sourceTicket.status === 'escalated') tags.push('escalated');
+      customFields = {
+        role: 'resident',
+        property: ticket.property_name,
+        block: ticket.block_or_building,
+        room: ticket.room_or_flat,
+        zone: sourceTicket.zone || ticket.zone,
+        last_ticket_id: String(sourceTicket.id),
+        category: sourceTicket.category,
+        priority: sourceTicket.priority,
+        ...extraFields,
+      };
+    } else {
+      // No active ticket -> check if resident has any closed ticket, else Registered
+      let closedRows = [];
+      try {
+        closedRows = await db.query(
+          "SELECT id, category, priority, zone FROM tickets WHERE resident_id = ? AND status = 'closed' ORDER BY id DESC LIMIT 1",
+          [ticket.resident_id]
+        );
+      } catch {
+        closedRows = [];
+      }
+      const lastClosed = closedRows[0] || null;
+      resolvedStage = lastClosed ? 'Closed' : 'Registered';
+      tags = lastClosed
+        ? ['approved-resident', lastClosed.category, lastClosed.priority, ...extraTags]
+        : ['approved-resident', ...extraTags];
+      customFields = {
+        role: 'resident',
+        property: ticket.property_name,
+        block: ticket.block_or_building,
+        room: ticket.room_or_flat,
+        zone: lastClosed?.zone || ticket.zone,
+        ...(lastClosed ? { last_ticket_id: String(lastClosed.id), category: lastClosed.category, priority: lastClosed.priority } : {}),
+        ...extraFields,
+      };
+    }
+
     return kippsSync.syncContactSafe({
       entityType: 'ticket',
-      entityId: ticket.id,
+      entityId: sourceTicket ? sourceTicket.id : ticket.id,
       phone: ticket.resident_phone,
       name: ticket.resident_name,
       upsertPayload: {
         existingContactId: ticket.resident_kipps_contact_id || null,
-        stage,
-        addTags: ['approved-resident', ticket.category, ticket.priority, ...extraTags],
-        customFields: {
-          role: 'resident',
-          property: ticket.property_name,
-          block: ticket.block_or_building,
-          room: ticket.room_or_flat,
-          zone: ticket.zone,
-          last_ticket_id: String(ticket.id),
-          category: ticket.category,
-          priority: ticket.priority,
-          ...extraFields,
-        },
+        stage: resolvedStage,
+        addTags: [...new Set(tags.filter(Boolean))],
+        customFields,
         source: ticket.channel === 'whatsapp' ? 'WHATSAPP' : 'VOICE_CALL',
       },
     });

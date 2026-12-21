@@ -86,6 +86,22 @@ function createWhatsAppChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
+  async function notifyRepeatFault({ zone, category, count, windowDays = 30, adminPhone }) {
+    const message = `Repeat fault: ${count} ${category} tickets in ${zone} within ${windowDays} days.`;
+    return sendNotification({
+      phone: adminPhone,
+      message,
+      templateName: 'fixmate_repeat_fault',
+      templateParams: {
+        zone,
+        category,
+        ticket_count: String(count),
+        window_days: String(windowDays),
+      },
+      ticketId: null,
+    });
+  }
+
   async function askResidentConfirmation({ ticket, resident }) {
     const message = `Ticket ${ticket.id} marked resolved. Was it fixed? Reply HAAN or NAHI.`;
     return sendNotification({
@@ -114,6 +130,7 @@ function createWhatsAppChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     notifyTechnicianAssigned,
     sendReminder,
     notifyEscalation,
+    notifyRepeatFault,
     askResidentConfirmation,
     askResidentRating,
   };

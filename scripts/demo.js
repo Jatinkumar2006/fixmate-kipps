@@ -104,6 +104,12 @@ function createDemoDb() {
       if (s.includes('FROM staff s JOIN properties p') && s.includes('WHERE s.phone = ?')) return state.staff.filter((x) => x.phone === params[0]).map((x) => ({ ...x, property_name: state.properties[0].name }));
       if (s.includes('FROM residents r JOIN properties p') && s.includes('WHERE r.phone = ?')) return state.residents.filter((r) => r.phone === params[0]).map((r) => ({ ...r, property_name: state.properties[0].name, property_type: 'hostel', admin_label: 'Chief Warden', admin_phone: '+919829000001' }));
       if (s.includes('FROM tickets') && s.includes('WHERE assigned_to = ?')) return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status));
+      if (s.includes('FROM tickets WHERE resident_id = ? AND status IN')) {
+        return state.tickets.filter((t) => t.resident_id === params[0] && activeSet.has(t.status)).sort((a, b) => b.id - a.id).slice(0, 1);
+      }
+      if (s.includes("FROM tickets WHERE resident_id = ? AND status = 'closed'")) {
+        return state.tickets.filter((t) => t.resident_id === params[0] && t.status === 'closed').sort((a, b) => b.id - a.id).slice(0, 1);
+      }
       if (s.includes('FROM tickets t LEFT JOIN staff s') && s.includes('WHERE t.resident_id = ? AND t.category = ?')) return state.tickets.filter((t) => t.resident_id === params[0] && t.category === params[1] && activeSet.has(t.status));
       if (s.includes('FROM tickets t LEFT JOIN staff s') && s.includes('WHERE t.resident_id = ?')) return state.tickets.filter((t) => t.resident_id === params[0] && activeSet.has(t.status));
       if (s.includes('FROM staff s LEFT JOIN tickets t') && s.includes('AND s.category = ?')) return state.staff.filter((x) => x.category === params[1]).map((x) => ({ ...x, active_count: 0 }));

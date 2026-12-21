@@ -208,11 +208,13 @@ function createScheduler({
            ON DUPLICATE KEY UPDATE ticket_count = VALUES(ticket_count), last_alerted_at = VALUES(last_alerted_at)`,
           [g.property_id, g.zone, g.category, Number(g.cnt), now]
         );
-        await activeChannel.notifyEscalation({
-          ticket: { id: 0, priority: 'urgent', location: g.zone, zone: g.zone },
+        await activeChannel.notifyRepeatFault({
+          zone: g.zone,
+          category: g.category,
+          count: Number(g.cnt),
+          windowDays: timers.repeatFaultWindowDays,
           adminPhone: g.admin_phone,
           adminLabel: g.admin_label || 'Chief Warden',
-          summary: `Repeat fault detected: ${g.cnt} ${g.category} tickets in ${g.zone} within ${timers.repeatFaultWindowDays} days.`,
         });
         stats.repeatAlerts++;
       }

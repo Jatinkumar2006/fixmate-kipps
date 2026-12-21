@@ -54,6 +54,7 @@ test('voice and whatsapp channels share identical interface and respect MOCK_CAL
     'notifyTechnicianAssigned',
     'sendReminder',
     'notifyEscalation',
+    'notifyRepeatFault',
     'askResidentConfirmation',
     'askResidentRating',
   ]) {

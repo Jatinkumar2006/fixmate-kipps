@@ -69,6 +69,18 @@ function createLifecycleMockDb() {
         return state.residents.filter((r) => r.phone === params[0]).map((r) => ({ ...r, property_name: state.properties[0].name, property_type: 'hostel', admin_label: 'Chief Warden', admin_phone: '+919829000001' }));
       }
       if (s.includes('FROM tickets') && s.includes('WHERE assigned_to = ?')) return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status));
+      if (s.includes('FROM tickets WHERE resident_id = ? AND status IN')) {
+        return state.tickets
+          .filter((t) => t.resident_id === params[0] && activeSet.has(t.status))
+          .sort((a, b) => b.id - a.id)
+          .slice(0, 1);
+      }
+      if (s.includes("FROM tickets WHERE resident_id = ? AND status = 'closed'")) {
+        return state.tickets
+          .filter((t) => t.resident_id === params[0] && t.status === 'closed')
+          .sort((a, b) => b.id - a.id)
+          .slice(0, 1);
+      }
       if (s.includes('FROM tickets t LEFT JOIN staff s') && s.includes('WHERE t.resident_id = ? AND t.category = ?')) return state.tickets.filter((t) => t.resident_id === params[0] && t.category === params[1] && activeSet.has(t.status));
       if (s.includes('FROM tickets t LEFT JOIN staff s') && s.includes('WHERE t.resident_id = ?')) return state.tickets.filter((t) => t.resident_id === params[0] && activeSet.has(t.status));
       if (s.includes('FROM staff s LEFT JOIN tickets t') && s.includes('AND s.category = ?')) return state.staff.filter((x) => x.category === params[1]).map((x) => ({ ...x, active_count: 0 }));
@@ -294,6 +306,36 @@ test('scheduler runs reminder, escalation, voice fallback, rating, and repeat al
 
   const tickRepeat1 = await scheduler.runTick(new Date(now + 7 * 60 * 1000));
   assert.equal(tickRepeat1.stats.repeatAlerts, 1);
+  // Bug 1a check: exact repeat-fault wording with NO fake "Ticket 0 (urgent)"
+  const repeatCall = kipps.calls.at(-1);
+  assert.equal(repeatCall.message, 'Repeat fault: 3 electrical tickets in Block A - Floor 2 within 30 days.');
+  assert.equal(repeatCall.message.includes('Ticket 0'), false);
+
   const tickRepeat2 = await scheduler.runTick(new Date(now + 8 * 60 * 1000));
   assert.equal(tickRepeat2.stats.repeatAlerts, 0);
+});
+
+test('Kipps Contact stage reflects latest ACTIVE ticket, not whichever closed last (Bug 1b)', async () => {
+  const db = createLifecycleMockDb();
+  const kipps = createFakeKipps();
+  const svc = createTicketService({ db, kipps, cfg });
+
+  // Ticket #1 (electrical) and Ticket #2 (plumbing, escalated via safety? no, keep normal then escalate #2)
+  const t1 = await svc.createTicket({ phone: '+919829200001', description: 'fan kharab hai' });
+  const t2 = await svc.createTicket({ phone: '+919829200001', description: 'bathroom ka nal leak ho raha hai' });
+  await svc.escalateTicket({ phone: '+919829200001', ticketId: t2.ticket.id, reason: 'urgent_follow_up' });
+  assert.equal(kipps.synced.at(-1).stage, 'Escalated');
+
+  // Close older Ticket #1 while Ticket #2 is STILL active & escalated
+  await svc.confirmTicket({ phone: '+919829200001', ticketId: t1.ticket.id, confirmed: true });
+
+  // Contact MUST remain Escalated with Ticket #2's category (plumbing), NOT Closed!
+  const lastSync = kipps.synced.at(-1);
+  assert.equal(lastSync.stage, 'Escalated');
+  assert.equal(lastSync.customFields.last_ticket_id, String(t2.ticket.id));
+  assert.equal(lastSync.customFields.category, 'plumbing');
+
+  // Once Ticket #2 is ALSO closed -> Contact drops to Closed
+  await svc.confirmTicket({ phone: '+919829200001', ticketId: t2.ticket.id, confirmed: true });
+  assert.equal(kipps.synced.at(-1).stage, 'Closed');
 });
