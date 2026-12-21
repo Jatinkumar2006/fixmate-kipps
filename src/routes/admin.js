@@ -7,6 +7,7 @@ const { normalizePhone } = require('../utils/phone');
 const { safeText } = require('../utils/csv');
 const { AppError } = require('../middleware/errors');
 const { CATEGORIES } = require('../utils/rules');
+const kippsSync = require('../services/kippsSync');
 
 const router = express.Router();
 
@@ -263,6 +264,47 @@ router.get('/call-logs', async (req, res, next) => {
        LIMIT 100`
     );
     return res.json({ call_logs: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// --- Tickets & Kipps retry queue visibility ---
+router.get('/tickets', async (req, res, next) => {
+  try {
+    const rows = await db.query(
+      `SELECT t.*, r.name AS resident_name, r.phone AS resident_phone,
+              s.name AS technician_name, s.category AS technician_category
+       FROM tickets t
+       JOIN residents r ON r.id = t.resident_id
+       LEFT JOIN staff s ON s.id = t.assigned_to
+       ORDER BY t.created_at DESC
+       LIMIT 200`
+    );
+    return res.json({ tickets: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/sync-queue', async (req, res, next) => {
+  try {
+    const rows = await db.query(
+      `SELECT id, entity_type, entity_id, phone, status, attempts, max_attempts, last_error, next_retry_at, created_at
+       FROM kipps_sync_queue
+       ORDER BY id DESC
+       LIMIT 100`
+    );
+    return res.json({ queue: rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/sync-queue/retry', async (req, res, next) => {
+  try {
+    const result = await kippsSync.processSyncQueue({ limit: 25 });
+    return res.json(result);
   } catch (err) {
     return next(err);
   }

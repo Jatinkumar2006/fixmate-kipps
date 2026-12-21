@@ -11,6 +11,7 @@ const healthRoutes = require('./routes/health');
 const authRoutes = require('./routes/auth');
 const registerRoutes = require('./routes/register');
 const adminRoutes = require('./routes/admin');
+const agentRoutes = require('./routes/agent');
 
 function createApp() {
   const app = express();
@@ -65,6 +66,7 @@ function createApp() {
   app.use('/api/auth', authRoutes);
   app.use('/api', registerRoutes);
   app.use('/api/admin', adminRoutes);
+  app.use('/api/agent', agentRoutes);
 
   // Static portal assets
   const publicDir = path.resolve(__dirname, '..', 'public');

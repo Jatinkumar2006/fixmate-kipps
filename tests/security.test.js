@@ -65,6 +65,12 @@ test('app protects /api/admin/* and serves /register & /admin with helmet header
     const adminRes = await makeRequest(server, 'GET', '/api/admin/residents');
     assert.equal(adminRes.status, 401);
 
+    const agentNoKey = await makeRequest(server, 'POST', '/api/agent/get_context');
+    assert.equal(agentNoKey.status, 401);
+
+    const agentBadKey = await makeRequest(server, 'POST', '/api/agent/get_context', { 'x-api-key': 'wrong-key' });
+    assert.equal(agentBadKey.status, 401);
+
     const regPage = await makeRequest(server, 'GET', '/register');
     assert.equal(regPage.status, 200);
     assert.ok(regPage.headers['content-security-policy']);

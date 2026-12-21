@@ -150,3 +150,22 @@ CREATE TABLE IF NOT EXISTS audit_log (
   KEY idx_audit_log_created (created_at),
   CONSTRAINT fk_audit_log_actor FOREIGN KEY (actor_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Failure-safe retry queue so no Kipps Contact sync is ever lost when Kipps is down.
+CREATE TABLE IF NOT EXISTS kipps_sync_queue (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  entity_type ENUM('resident', 'ticket', 'staff') NOT NULL,
+  entity_id INT NOT NULL,
+  phone VARCHAR(20) NOT NULL,
+  name VARCHAR(120) NULL,
+  payload_json JSON NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  max_attempts INT NOT NULL DEFAULT 5,
+  status ENUM('pending', 'synced', 'failed') NOT NULL DEFAULT 'pending',
+  last_error VARCHAR(255) NULL,
+  next_retry_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_kipps_sync_pending (status, next_retry_at),
+  KEY idx_kipps_sync_entity (entity_type, entity_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

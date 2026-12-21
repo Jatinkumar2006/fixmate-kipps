@@ -20,19 +20,28 @@ const { config, isKippsConfigured } = require('../config');
 const { CONTACT_STAGES, ALL_STAGE_TAGS, stageToTag } = require('../utils/rules');
 const { maskPhone } = require('../utils/phone');
 
+const CANONICAL_PREFIXES = Object.freeze({
+  none: '',
+  raw: '',
+  '': '',
+  bearer: 'Bearer',
+  'api-key': 'Api-Key',
+  token: 'Token',
+});
+
 function buildAuthHeaders(kippsCfg = config.kipps) {
-  const scheme = (kippsCfg.authScheme || 'Api-Key').trim();
+  const rawPrefix = String(kippsCfg.authPrefix ?? kippsCfg.authScheme ?? 'none').trim();
+  const lower = rawPrefix.toLowerCase();
+
   let authHeader;
-  if (scheme.toLowerCase() === 'x-api-key') {
-    const h = { 'X-API-Key': kippsCfg.apiKey };
-    if (kippsCfg.orgId) h['X-Organization-ID'] = kippsCfg.orgId;
-    return h;
-  }
-  if (scheme.toLowerCase() === 'raw' || scheme.toLowerCase() === 'none') {
-    authHeader = kippsCfg.apiKey;
+  if (lower in CANONICAL_PREFIXES) {
+    const canonical = CANONICAL_PREFIXES[lower];
+    authHeader = canonical ? `${canonical} ${kippsCfg.apiKey}` : kippsCfg.apiKey;
   } else {
-    authHeader = `${scheme} ${kippsCfg.apiKey}`;
+    // Allow explicit fallback (throws no secret)
+    authHeader = `${rawPrefix} ${kippsCfg.apiKey}`;
   }
+
   const headers = {
     Authorization: authHeader,
     'Content-Type': 'application/json',
@@ -315,12 +324,85 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
     }
   }
 
+  /**
+   * Send an approved WhatsApp template message via Kipps Integrations API.
+   * POST /integrations/external/whatsapp/send-template/
+   * (or /integrations/whatsapp-agent/send-template/ when whatsappNumber is configured)
+   *
+   * Note: Kipps OpenAPI only exposes template send endpoints (no free-form send).
+   * When MOCK_CALLS=true, logs safely instead of sending.
+   */
+  async function sendWhatsAppTemplate({
+    to,
+    templateName,
+    parameters = {},
+    templateComponents = null,
+    conversationId = null,
+  }) {
+    if (cfg.mockCalls) {
+      const mockId = `mock-wa-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+      console.log(`[MOCK_WA] To ${maskPhone(to)} | template=${templateName || 'fixmate_update'}`);
+      return {
+        ok: true,
+        mocked: true,
+        messageId: mockId,
+        outcome: 'mock_logged',
+      };
+    }
+
+    if (!isReady()) {
+      return { ok: false, mocked: false, messageId: null, outcome: 'kipps_not_configured' };
+    }
+    if (!templateName) {
+      return { ok: false, mocked: false, messageId: null, outcome: 'missing_whatsapp_template' };
+    }
+
+    const useAgentEndpoint = Boolean(cfg.kipps.whatsappNumber);
+    const endpoint = useAgentEndpoint
+      ? '/integrations/whatsapp-agent/send-template/'
+      : '/integrations/external/whatsapp/send-template/';
+
+    const payload = {
+      agent_uuid: cfg.kipps.whatsappAgentUuid || null,
+      to,
+      template_name: templateName,
+      parameters,
+      conversation_id: conversationId,
+      template_components: templateComponents,
+      ...(useAgentEndpoint ? { whatsapp_number: cfg.kipps.whatsappNumber } : {}),
+    };
+
+    try {
+      const res = await http.post(`${cfg.kipps.baseUrl}${endpoint}`, payload, {
+        headers: headers(),
+        timeout: 10000,
+      });
+      const messageId = res.data?.message_id || res.data?.id || `wa-${Date.now()}`;
+      return {
+        ok: true,
+        mocked: false,
+        messageId: String(messageId),
+        outcome: 'whatsapp_template_sent',
+      };
+    } catch (err) {
+      const status = err.response?.status || null;
+      console.error(`[KIPPS ERROR] sendWhatsAppTemplate failed for ${maskPhone(to)} (status=${status || err.code || 'err'})`);
+      return {
+        ok: false,
+        mocked: false,
+        messageId: null,
+        outcome: status ? `api_error_${status}` : 'api_network_error',
+      };
+    }
+  }
+
   return {
     isReady,
     ensureStageCustomField,
     findContactByPhone,
     upsertContact,
     triggerOutboundCall,
+    sendWhatsAppTemplate,
   };
 }
 

@@ -32,7 +32,8 @@ const config = {
   kipps: {
     baseUrl: (process.env.KIPPS_BASE_URL || 'https://backend.kipps.ai').replace(/\/+$/, ''),
     apiKey: (process.env.KIPPS_API_KEY || '').trim(),
-    authScheme: (process.env.KIPPS_AUTH_SCHEME || 'Api-Key').trim(),
+    // Default raw key ('none'). Supported: none, Bearer, Api-Key, Token (case-insensitive)
+    authPrefix: (process.env.KIPPS_AUTH_PREFIX ?? process.env.KIPPS_AUTH_SCHEME ?? 'none').trim(),
     orgId: (process.env.KIPPS_ORG_ID || '').trim(),
     voicebotId: (process.env.KIPPS_VOICEBOT_ID || '').trim(),
     outboundCampaignUuid: (process.env.KIPPS_OUTBOUND_CAMPAIGN_UUID || '').trim(),
