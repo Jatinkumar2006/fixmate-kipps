@@ -19,6 +19,11 @@ const config = {
     database: process.env.DB_NAME || 'fixmate',
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '',
+    // Local MySQL 8 caching_sha2_password over non-TLS localhost needs public key retrieval
+    allowPublicKeyRetrieval: toBool(
+      process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL,
+      ['127.0.0.1', 'localhost'].includes((process.env.DB_HOST || '127.0.0.1').trim().toLowerCase())
+    ),
   },
 
   security: {
