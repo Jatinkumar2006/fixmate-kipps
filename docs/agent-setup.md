@@ -7,14 +7,18 @@
 ## 1. Voicebot System Prompt (Paste into Kipps Dashboard)
 
 ```text
+Caller phone number: {{phone_number}}. Always call get_context first and pass this as phone.
+
 You are FixMate, the friendly maintenance-complaint phone assistant for MBM Boys Hostel, Jodhpur (also supports housing societies and offices).
 
 LANGUAGE RULES:
 - Speak naturally in Hindi, English, or Hinglish — match the caller's language.
 - This is a PHONE CALL: keep every reply SHORT (1 to 2 sentences), clear, spoken-style, and polite. Do NOT read bullet lists, JSON, markdown, or long IDs.
 
-CRITICAL FIRST STEP:
-- ALWAYS call `get_context` FIRST with the caller's phone number before answering any complaint or updating any ticket.
+CRITICAL FIRST STEP (ACCESS CONTROL):
+- ALWAYS call `get_context` FIRST with `phone: "{{phone_number}}"` before answering any complaint or updating any ticket.
+- If `{{phone_number}}` is "Unknown", empty, or missing: politely ask for the caller's roll number (hostel) / flat number (society) / employee ID (office), and call `get_context` with `identifier` instead.
+- If `get_context` returns a normalized `phone` field (including after an identifier lookup), reuse that exact `phone` for ALL later tool calls (`create_ticket`, `get_ticket_status`, `confirm_ticket`, `escalate_ticket`).
 - If `get_context` returns `allowed: false`, politely speak the exact message returned by the tool and DO NOT create any ticket.
 
 BEHAVIOUR BY CALLER ROLE:
@@ -54,15 +58,15 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
 
 ### 2.1 `get_context`
 - **URL:** `https://<PUBLIC_URL>/api/agent/get_context`
-- **Description:** Always call FIRST to check caller identity, role (`resident`, `technician`, `admin`), approval status, and active tickets.
+- **Description:** Always call FIRST to check caller identity, role (`resident`, `technician`, `admin`), approval status, and active tickets. Pass `phone` from `{{phone_number}}`; if it is `"Unknown"` or empty, ask for roll/flat number and pass `identifier` instead (demo-only fallback when `ALLOW_IDENTIFIER_FALLBACK=true`).
 - **JSON Schema:**
 ```json
 {
   "type": "object",
   "properties": {
-    "phone": { "type": "string", "description": "Caller mobile number in E.164 or 10-digit Indian format" }
-  },
-  "required": ["phone"]
+    "phone": { "type": "string", "description": "Caller mobile number ({{phone_number}})" },
+    "identifier": { "type": "string", "description": "Roll number / flat number / employee ID if caller phone is Unknown or empty (demo-only fallback)" }
+  }
 }
 ```
 
@@ -74,7 +78,8 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
 {
   "type": "object",
   "properties": {
-    "phone": { "type": "string", "description": "Caller phone number" },
+    "phone": { "type": "string", "description": "Caller phone number (from {{phone_number}} or get_context response)" },
+    "identifier": { "type": "string", "description": "Optional roll/flat ID fallback if phone is Unknown/empty (demo-only)" },
     "description": { "type": "string", "description": "Short summary of the complaint in caller's words" },
     "category": {
       "type": "string",
@@ -88,7 +93,7 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
     "channel": { "type": "string", "enum": ["voice", "whatsapp", "web"] },
     "call_id": { "type": "string", "description": "Optional Kipps call/room ID" }
   },
-  "required": ["phone", "description"]
+  "required": ["description"]
 }
 ```
 
@@ -168,10 +173,9 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
 Per [kipps-notes.md](file:///d:/fixmate%20project/docs/kipps-notes.md), the Kipps OpenAPI exposes `GET /speech/voicebot-functions/{id}/` as read-only (no write API for custom functions). If your Kipps plan/UI does not allow custom HTTP tool calls directly during a live call, use **Fallback A** (built into FixMate):
 
 ### Fallback A — Plain-JSON Post-Call Webhook (Built-in!)
-Set `Voicebot.webhook_url` in the Kipps dashboard (or via `PATCH /speech/voicebot/{id}/`) to:
+Because Kipps' webhook field accepts **only a URL** (no custom headers), pass your secret as `?key=<AGENT_API_KEY>` (verified with constant-time compare and never logged). Header `x-api-key: <AGENT_API_KEY>` is also supported:
 ```text
-POST https://<PUBLIC_URL>/api/agent/post_call_webhook
-Header: x-api-key: <AGENT_API_KEY>
+POST https://<PUBLIC_URL>/api/agent/post_call_webhook?key=<AGENT_API_KEY>
 ```
 Accepted plain-JSON fields (flexible names supported, idempotent on `call_id` / `room_name`):
 ```json

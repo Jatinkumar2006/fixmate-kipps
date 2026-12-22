@@ -4,14 +4,12 @@
  */
 
 const express = require('express');
-const { requireAgentKey } = require('../middleware/auth');
+const { requireAgentKey, requireAgentKeyOrQueryKey } = require('../middleware/auth');
 const { AppError } = require('../middleware/errors');
 const { CATEGORIES, PRIORITIES } = require('../utils/rules');
 const ticketService = require('../services/tickets');
 
 const router = express.Router();
-
-router.use(requireAgentKey);
 
 function requireObjectBody(req) {
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
@@ -32,17 +30,32 @@ function readPhone(body) {
   return s;
 }
 
-router.post('/get_context', async (req, res, next) => {
+function readIdentifier(body) {
+  const raw = body.identifier ?? body.roll_number ?? body.flat_number ?? null;
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    throw new AppError(400, 'Invalid identifier type', 'INVALID_IDENTIFIER');
+  }
+  const s = String(raw).trim();
+  if (s.length > 64) {
+    throw new AppError(400, 'Identifier is too long', 'INVALID_IDENTIFIER');
+  }
+  return s || null;
+}
+
+router.post('/get_context', requireAgentKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
-    const result = await ticketService.getContext(readPhone(body));
+    const result = await ticketService.getContext(readPhone(body), {
+      identifier: readIdentifier(body),
+    });
     return res.json(result);
   } catch (err) {
     return next(err);
   }
 });
 
-router.post('/create_ticket', async (req, res, next) => {
+router.post('/create_ticket', requireAgentKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
     const rawDesc = body.description ?? body.complaint ?? body.issue ?? '';
@@ -63,6 +76,7 @@ router.post('/create_ticket', async (req, res, next) => {
 
     const result = await ticketService.createTicket({
       phone: readPhone(body),
+      identifier: readIdentifier(body),
       description: rawDesc,
       category,
       priority,
@@ -77,7 +91,7 @@ router.post('/create_ticket', async (req, res, next) => {
   }
 });
 
-router.post('/get_ticket_status', async (req, res, next) => {
+router.post('/get_ticket_status', requireAgentKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
     const ticketId = body.ticket_id ?? body.id ?? null;
@@ -88,7 +102,7 @@ router.post('/get_ticket_status', async (req, res, next) => {
   }
 });
 
-router.post('/update_ticket', async (req, res, next) => {
+router.post('/update_ticket', requireAgentKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
     const result = await ticketService.updateTicket({
@@ -103,7 +117,7 @@ router.post('/update_ticket', async (req, res, next) => {
   }
 });
 
-router.post('/confirm_ticket', async (req, res, next) => {
+router.post('/confirm_ticket', requireAgentKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
     if (body.confirmed !== undefined && body.confirmed !== null && typeof body.confirmed !== 'boolean') {
@@ -122,7 +136,7 @@ router.post('/confirm_ticket', async (req, res, next) => {
   }
 });
 
-router.post('/escalate_ticket', async (req, res, next) => {
+router.post('/escalate_ticket', requireAgentKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
     const result = await ticketService.escalateTicket({
@@ -138,9 +152,10 @@ router.post('/escalate_ticket', async (req, res, next) => {
 
 /**
  * Plain-JSON post-call webhook fallback for Voicebot.webhook_url.
+ * Accepts EITHER `x-api-key` header OR `?key=` query parameter (constant-time compare, never logged).
  * Creates a ticket from transcript_summary / summary / call_transcript (idempotent on call_id).
  */
-router.post('/post_call_webhook', async (req, res, next) => {
+router.post('/post_call_webhook', requireAgentKeyOrQueryKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
     const result = await ticketService.handlePostCallWebhook(body);

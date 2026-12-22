@@ -54,6 +54,25 @@ function requireAgentKey(req, res, next) {
 }
 
 /**
+ * Auth middleware for endpoints whose caller UI accepts only a URL (e.g. Voicebot post_call_webhook).
+ * Accepts EITHER `x-api-key` header OR `?key=` query parameter using constant-time comparison.
+ * Never logs the provided key or full URL.
+ */
+function requireAgentKeyOrQueryKey(req, res, next) {
+  const expected = config.security.agentApiKey;
+  if (!expected) {
+    return res.status(503).json({ error: 'Agent API key is not configured on server' });
+  }
+  const headerKey = req.get('x-api-key') || '';
+  const queryKey = typeof req.query?.key === 'string' ? req.query.key : '';
+  const provided = headerKey || queryKey;
+  if (!timingSafeMatch(provided, expected)) {
+    return res.status(401).json({ error: 'Invalid API key' });
+  }
+  return next();
+}
+
+/**
  * Basic same-origin CSRF check for state-changing session routes.
  * (In addition to SameSite=Lax httpOnly cookies.)
  */
@@ -81,5 +100,6 @@ module.exports = {
   requireRole,
   requireAdmin,
   requireAgentKey,
+  requireAgentKeyOrQueryKey,
   checkSameOrigin,
 };

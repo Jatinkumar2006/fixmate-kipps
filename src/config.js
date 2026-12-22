@@ -10,6 +10,10 @@ const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   publicUrl: (process.env.PUBLIC_URL || 'http://localhost:3000').replace(/\/+$/, ''),
   demoMode: toBool(process.env.DEMO_MODE, false),
+  allowIdentifierFallback: toBool(
+    process.env.ALLOW_IDENTIFIER_FALLBACK,
+    toBool(process.env.DEMO_MODE, false)
+  ),
   mockCalls: toBool(process.env.MOCK_CALLS, true),
   activeChannel: (process.env.ACTIVE_CHANNEL || 'voice').toLowerCase(),
 

@@ -62,12 +62,81 @@ function createTicketService({
 
   /**
    * Resolve caller identity & access control before ANY agent tool executes.
+   * Demo-only fallback: when phone is empty/"Unknown" and ALLOW_IDENTIFIER_FALLBACK=true,
+   * allows looking up an APPROVED resident by official `identifier` (roll no / flat no / emp ID)
+   * and returns the resident's normalized phone for subsequent tool calls.
    */
-  async function getContext(rawPhone) {
-    const phone = normalizePhone(rawPhone);
+  async function getContext(rawPhone, { identifier = null } = {}) {
+    const rawStr = rawPhone === null || rawPhone === undefined ? '' : String(rawPhone).trim();
+    const isUnknownPhone = !rawStr || ['unknown', 'anonymous', 'null', 'none', '{{phone_number}}'].includes(rawStr.toLowerCase());
+    const cleanIdentifier = identifier ? safeText(identifier, 64).toUpperCase() : '';
+    const phone = isUnknownPhone ? null : normalizePhone(rawStr);
     const registerUrl = `${cfg.publicUrl}/register`;
 
     if (!phone) {
+      if (cleanIdentifier) {
+        if (!cfg.allowIdentifierFallback) {
+          return {
+            allowed: false,
+            role: 'unknown',
+            status: 'identifier_fallback_disabled',
+            phone: null,
+            message: `Caller phone number required hai. Kripya apna registered number se call kijiye ya ${registerUrl} par register kijiye.`,
+          };
+        }
+        const byId = await db.query(
+          `SELECT r.id, r.property_id, r.name, r.phone, r.identifier, r.block_or_building,
+                  r.room_or_flat, r.zone, r.status, r.kipps_contact_id, r.rejection_reason,
+                  p.name AS property_name, p.type AS property_type, p.admin_label, p.admin_phone
+           FROM residents r
+           JOIN properties p ON p.id = r.property_id
+           WHERE UPPER(r.identifier) = ? AND r.status = 'approved'
+           LIMIT 1`,
+          [cleanIdentifier]
+        );
+        if (byId.length === 0) {
+          return {
+            allowed: false,
+            role: 'unknown',
+            status: 'unregistered',
+            phone: null,
+            message: `Is ID (${cleanIdentifier}) ke saath koi approved resident nahi mila. Kripya ${registerUrl} par register kijiye ya ${'Chief Warden'} se approval ka wait kijiye.`,
+          };
+        }
+        const resident = byId[0];
+        const openTickets = await db.query(
+          `SELECT t.id, t.category, t.priority, t.status, t.location, t.due_at, s.name AS technician_name
+           FROM tickets t
+           LEFT JOIN staff s ON s.id = t.assigned_to
+           WHERE t.resident_id = ? AND t.status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated')
+           ORDER BY t.created_at DESC
+           LIMIT 5`,
+          [resident.id]
+        );
+        return {
+          allowed: true,
+          role: 'resident',
+          status: 'approved',
+          phone: resident.phone,
+          used_identifier_fallback: true,
+          resident,
+          open_tickets: openTickets,
+          message: `${resident.name} verified by ID (${resident.identifier}, ${resident.block_or_building}, ${resident.room_or_flat}).`,
+        };
+      }
+
+      if (isUnknownPhone) {
+        return {
+          allowed: false,
+          role: 'unknown',
+          status: 'missing_phone',
+          phone: null,
+          message: cfg.allowIdentifierFallback
+            ? 'Mujhe aapka phone number nahi mila. Kripya apna roll number ya flat number batayein.'
+            : `Phone number nahi mila. Kripya apne registered number se call kijiye ya ${registerUrl} par register kijiye.`,
+        };
+      }
+
       return {
         allowed: false,
         role: 'unknown',
@@ -270,6 +339,7 @@ function createTicketService({
    */
   async function createTicket({
     phone,
+    identifier = null,
     description,
     category = null,
     priority = null,
@@ -278,7 +348,7 @@ function createTicketService({
     channel: ticketChannel = null,
     callId = null,
   }) {
-    const ctx = await getContext(phone);
+    const ctx = await getContext(phone, { identifier });
     if (!ctx.allowed || ctx.role !== 'resident') {
       return {
         ok: false,

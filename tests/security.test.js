@@ -103,6 +103,22 @@ test('app protects /api/admin/* and serves /register & /admin with helmet header
       phone: '+919829200001', ticket_id: 1, confirmed: 'yes',
     });
     assert.equal(badConfirmed.status, 400);
+
+    // post_call_webhook accepts ?key= query param (constant-time compare) AND x-api-key header
+    const whBad = await makeRequest(server, 'POST', '/api/agent/post_call_webhook?key=wrong-key', {}, {
+      phone: '+919829200001', transcript_summary: 'fan broken',
+    });
+    assert.equal(whBad.status, 401);
+
+    // Non-object body fails validation (400) -> proves auth passed via ?key=
+    const whValidQueryAuth = await makeRequest(server, 'POST', '/api/agent/post_call_webhook?key=secret-test-agent-key', {}, []);
+    assert.equal(whValidQueryAuth.status, 400);
+
+    // Non-webhook agent tools MUST still reject ?key= without x-api-key header
+    const ctxQueryOnly = await makeRequest(server, 'POST', '/api/agent/get_context?key=secret-test-agent-key', {}, {
+      phone: '+919829200001',
+    });
+    assert.equal(ctxQueryOnly.status, 401);
   } finally {
     server.close();
   }

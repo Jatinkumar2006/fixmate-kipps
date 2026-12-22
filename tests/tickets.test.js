@@ -72,6 +72,17 @@ function createTicketMockDb() {
             admin_phone: state.properties[0].admin_phone,
           }));
       }
+      if (s.includes('FROM residents r JOIN properties p') && s.includes("WHERE UPPER(r.identifier) = ? AND r.status = 'approved'")) {
+        return state.residents
+          .filter((r) => r.identifier.toUpperCase() === params[0] && r.status === 'approved')
+          .map((r) => ({
+            ...r,
+            property_name: state.properties[0].name,
+            property_type: state.properties[0].type,
+            admin_label: state.properties[0].admin_label,
+            admin_phone: state.properties[0].admin_phone,
+          }));
+      }
       if (s.includes('FROM tickets') && s.includes('WHERE assigned_to = ?')) {
         return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status));
       }
@@ -330,4 +341,42 @@ test('getTicketStatus enforces resident ownership', async () => {
   const other = await svc.getTicketStatus({ phone: '+919829200002', ticketId: t.ticket.id });
   assert.equal(other.ok, false);
   assert.equal(other.allowed, false);
+});
+
+test('identifier fallback resolves approved residents only when ALLOW_IDENTIFIER_FALLBACK=true', async () => {
+  const db = createTicketMockDb();
+  const kipps = createFakeKipps();
+  const svcOn = createTicketService({ db, kipps, cfg: { ...cfg, allowIdentifierFallback: true } });
+
+  // Approved resident with Unknown phone -> resolves and returns normalized phone
+  const okCtx = await svcOn.getContext('Unknown', { identifier: 'mbm2024cs001' });
+  assert.equal(okCtx.allowed, true);
+  assert.equal(okCtx.phone, '+919829200001');
+  assert.equal(okCtx.used_identifier_fallback, true);
+
+  // Empty phone without identifier asks for roll/flat number
+  const askCtx = await svcOn.getContext('');
+  assert.equal(askCtx.allowed, false);
+  assert.equal(askCtx.status, 'missing_phone');
+
+  // Pending & blocked identifiers are refused
+  const pendingCtx = await svcOn.getContext('{{phone_number}}', { identifier: 'MBM2024EE001' });
+  assert.equal(pendingCtx.allowed, false);
+  const blockedCtx = await svcOn.getContext('Unknown', { identifier: 'MBM2024ZZ001' });
+  assert.equal(blockedCtx.allowed, false);
+
+  // createTicket works via identifier fallback
+  const created = await svcOn.createTicket({
+    phone: 'Unknown',
+    identifier: 'MBM2024CS001',
+    description: 'fan kharab hai',
+  });
+  assert.equal(created.created, true);
+  assert.equal(kipps.synced.at(-1).phone, '+919829200001');
+
+  // Disabled when ALLOW_IDENTIFIER_FALLBACK=false
+  const svcOff = createTicketService({ db, kipps, cfg: { ...cfg, allowIdentifierFallback: false } });
+  const denied = await svcOff.getContext('Unknown', { identifier: 'MBM2024CS001' });
+  assert.equal(denied.allowed, false);
+  assert.equal(denied.status, 'identifier_fallback_disabled');
 });
