@@ -57,22 +57,24 @@ function createMockDb() {
           property_id: params[0],
           identifier: params[1],
           name: params[2],
-          block_or_building: params[3],
-          room_or_flat: params[4],
-          zone: params[5],
-          department_or_year: params[6],
+          email: params[3],
+          block_or_building: params[4],
+          room_or_flat: params[5],
+          zone: params[6],
+          department_or_year: params[7],
         });
         return { insertId: state.nextRosterId - 1 };
       }
       if (s.startsWith('UPDATE roster SET')) {
-        const entry = state.roster.find((r) => r.id === params[5]);
+        const entry = state.roster.find((r) => r.id === params[6]);
         if (entry) {
           Object.assign(entry, {
             name: params[0],
-            block_or_building: params[1],
-            room_or_flat: params[2],
-            zone: params[3],
-            department_or_year: params[4],
+            email: params[1],
+            block_or_building: params[2],
+            room_or_flat: params[3],
+            zone: params[4],
+            department_or_year: params[5],
           });
         }
         return { affectedRows: 1 };
@@ -86,12 +88,13 @@ function createMockDb() {
           property_id: params[0],
           name: params[1],
           phone: params[2],
-          identifier: params[3],
-          block_or_building: params[4],
-          room_or_flat: params[5],
-          zone: params[6],
+          email: params[3],
+          identifier: params[4],
+          block_or_building: params[5],
+          room_or_flat: params[6],
+          zone: params[7],
           status: 'pending',
-          roster_match: params[7],
+          roster_match: params[8],
           rejection_reason: null,
           kipps_contact_id: null,
           kipps_sync_status: null,
@@ -105,18 +108,19 @@ function createMockDb() {
         const p = state.properties.find((x) => x.id === r.property_id);
         return [{ ...r, property_name: p.name, property_type: p.type, admin_label: p.admin_label }];
       }
-      if (s.startsWith("UPDATE residents SET name = ?, identifier = ?, block_or_building = ?")) {
-        const r = state.residents.find((x) => x.id === params[6]);
+      if (s.startsWith('UPDATE residents SET name = ?, email = ?, identifier = ?, block_or_building = ?')) {
+        const r = state.residents.find((x) => x.id === params[7]);
         if (r) {
           Object.assign(r, {
             name: params[0],
-            identifier: params[1],
-            block_or_building: params[2],
-            room_or_flat: params[3],
-            zone: params[4],
+            email: params[1],
+            identifier: params[2],
+            block_or_building: params[3],
+            room_or_flat: params[4],
+            zone: params[5],
             status: 'approved',
             rejection_reason: null,
-            approved_by: params[5],
+            approved_by: params[6],
           });
         }
         return { affectedRows: 1 };
@@ -402,4 +406,79 @@ test('reject, block, bulk approve, and CSV import dropping guardian column', asy
   assert.equal(rej.status, 'rejected');
   const blk = await svc.blockResident(rUnmatched.id, { actorId: 1, reason: 'Spam' });
   assert.equal(blk.status, 'blocked');
+});
+
+test('email flows end-to-end: CSV import ignores reference_phone, register pre-fills email, approve syncs email to Kipps', async () => {
+  const db = createMockDb();
+  const http = createMockHttp();
+  const kipps = createKippsClient({ http, cfg: baseCfg });
+  const svc = createRegistrationService({ db, kipps, cfg: baseCfg });
+
+  const csv = [
+    'identifier,name,block,room,zone,department_or_year,email,reference_phone',
+    'DEMO2026A1,Demo Student,Block A,101,Block A - Floor 1,CSE,demo.student@example.com,+919829555111',
+  ].join('\n');
+
+  const initialHashCount = db.state.guardianHashes.size;
+  const imp = await svc.importRosterCsv(1, csv, 1);
+  assert.equal(imp.inserted, 1);
+  assert.equal(imp.guardian_hashes_stored, 0);
+  assert.equal(db.state.guardianHashes.size, initialHashCount);
+
+  const imported = db.state.roster.find((r) => r.identifier === 'DEMO2026A1');
+  assert.equal(imported.email, 'demo.student@example.com');
+  assert.equal(JSON.stringify(imported).includes('9829555111'), false);
+
+  // Invalid email rejected cleanly
+  await assert.rejects(
+    () => svc.registerResident({
+      property_id: 1,
+      identifier: 'DEMO2026A1',
+      phone: '9829555111',
+      email: 'not-an-email',
+    }),
+    (err) => err.code === 'INVALID_EMAIL'
+  );
+
+  // Register using own number (NOT blocked because reference_phone is not guardian_phone)
+  const reg = await svc.registerResident({
+    property_id: 1,
+    identifier: 'DEMO2026A1',
+    phone: '9829555111',
+  });
+  assert.equal(reg.email, 'demo.student@example.com'); // pre-filled from roster
+
+  // Approve -> Kipps Contact receives `email`
+  const appr = await svc.approveResident(reg.id, { actorId: 1 });
+  assert.equal(appr.email, 'demo.student@example.com');
+  const createdContact = [...http.contacts.values()].find((c) => c.phone_number === '+919829555111');
+  assert.equal(createdContact.email, 'demo.student@example.com');
+});
+
+test('runSafeMigrations adds missing columns only and is idempotent', async () => {
+  const { runSafeMigrations } = require('../src/services/migrate');
+  const existingCols = new Set(['roster.email']);
+  const alters = [];
+  const fakeDb = {
+    async query(sql, params = []) {
+      if (sql.includes('information_schema.COLUMNS')) {
+        return existingCols.has(`${params[0]}.${params[1]}`) ? [{ ok: 1 }] : [];
+      }
+      if (sql.startsWith('ALTER TABLE')) {
+        alters.push(sql);
+        if (sql.includes('roster')) existingCols.add('roster.email');
+        if (sql.includes('residents')) existingCols.add('residents.email');
+        return {};
+      }
+      return [];
+    },
+  };
+
+  const r1 = await runSafeMigrations({ db: fakeDb });
+  assert.deepEqual(r1.added, ['residents.email']);
+  assert.equal(alters.length, 1);
+
+  const r2 = await runSafeMigrations({ db: fakeDb });
+  assert.deepEqual(r2.added, []);
+  assert.equal(alters.length, 1);
 });

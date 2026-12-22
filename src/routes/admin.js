@@ -164,7 +164,7 @@ router.get('/roster', async (req, res, next) => {
   try {
     const propertyId = Number(req.query.property_id || req.user.property_id || 1);
     const rows = await db.query(
-      `SELECT id, property_id, identifier, name, block_or_building, room_or_flat, zone, department_or_year, created_at
+      `SELECT id, property_id, identifier, name, email, block_or_building, room_or_flat, zone, department_or_year, created_at
        FROM roster
        WHERE property_id = ?
        ORDER BY identifier ASC

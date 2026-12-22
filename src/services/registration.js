@@ -11,7 +11,7 @@ const defaultKipps = require('./kipps');
 const { writeAuditLog } = require('./audit');
 const { normalizePhone, hashGuardianPhone, maskPhone } = require('../utils/phone');
 const { deriveZone, CATEGORIES, REGISTRATION_STATUSES } = require('../utils/rules');
-const { parseCsv, safeText } = require('../utils/csv');
+const { parseCsv, safeText, normalizeEmail } = require('../utils/csv');
 const { AppError } = require('../middleware/errors');
 
 function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg = config } = {}) {
@@ -27,7 +27,7 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
     const cleanId = safeText(identifier, 64).toUpperCase();
     if (!cleanId) return null;
     const rows = await db.query(
-      `SELECT id, property_id, identifier, name, block_or_building, room_or_flat, zone, department_or_year
+      `SELECT id, property_id, identifier, name, email, block_or_building, room_or_flat, zone, department_or_year
        FROM roster
        WHERE property_id = ? AND UPPER(identifier) = ?
        LIMIT 1`,
@@ -103,15 +103,26 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
       ? rosterEntry.zone
       : (safeText(payload.zone, 80) || deriveZone(block, room));
 
+    const rawEmail = payload.email !== undefined && payload.email !== null && String(payload.email).trim() !== ''
+      ? String(payload.email).trim()
+      : (rosterMatch && rosterEntry.email ? rosterEntry.email : '');
+    let email = null;
+    if (rawEmail) {
+      email = normalizeEmail(rawEmail);
+      if (!email) {
+        throw new AppError(400, 'Please enter a valid email address.', 'INVALID_EMAIL');
+      }
+    }
+
     if (!name) throw new AppError(400, 'Full name is required.', 'MISSING_NAME');
     if (!block) throw new AppError(400, 'Block / building / floor is required.', 'MISSING_BLOCK');
     if (!room) throw new AppError(400, 'Room / flat / desk number is required.', 'MISSING_ROOM');
 
     const result = await db.query(
       `INSERT INTO residents
-        (property_id, name, phone, identifier, block_or_building, room_or_flat, zone, status, roster_match)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-      [propertyId, name, phone, identifier, block, room, zone, rosterMatch ? 1 : 0]
+        (property_id, name, phone, email, identifier, block_or_building, room_or_flat, zone, status, roster_match)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      [propertyId, name, phone, email, identifier, block, room, zone, rosterMatch ? 1 : 0]
     );
 
     const adminLabel = property.admin_label || 'Chief Warden';
@@ -121,6 +132,7 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
       property_name: property.name,
       name,
       phone,
+      email,
       identifier,
       block_or_building: block,
       room_or_flat: room,
@@ -168,6 +180,7 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
 
       const identifier = safeText(row.identifier, 64).toUpperCase();
       const name = safeText(row.name, 120);
+      const email = row.email ? normalizeEmail(row.email) : null;
       const block = safeText(row.block_or_building, 80);
       const room = safeText(row.room_or_flat, 40);
       const zone = safeText(row.zone, 80) || deriveZone(block, room);
@@ -191,6 +204,7 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
         }
       }
 
+      // Note: any `reference_phone` or unmapped phone column is intentionally ignored and never stored in `roster`
       const existing = await db.query(
         'SELECT id FROM roster WHERE property_id = ? AND identifier = ? LIMIT 1',
         [propId, identifier]
@@ -198,17 +212,17 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
       if (existing.length > 0) {
         await db.query(
           `UPDATE roster
-           SET name = ?, block_or_building = ?, room_or_flat = ?, zone = ?, department_or_year = ?
+           SET name = ?, email = ?, block_or_building = ?, room_or_flat = ?, zone = ?, department_or_year = ?
            WHERE id = ?`,
-          [name, block, room, zone, dept, existing[0].id]
+          [name, email, block, room, zone, dept, existing[0].id]
         );
         updated++;
       } else {
         await db.query(
           `INSERT INTO roster
-            (property_id, identifier, name, block_or_building, room_or_flat, zone, department_or_year)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [propId, identifier, name, block, room, zone, dept]
+            (property_id, identifier, name, email, block_or_building, room_or_flat, zone, department_or_year)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [propId, identifier, name, email, block, room, zone, dept]
         );
         inserted++;
       }
@@ -255,6 +269,17 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
     if (!resident) throw new AppError(404, 'Resident not found', 'RESIDENT_NOT_FOUND');
 
     const name = updates?.name ? safeText(updates.name, 120) : resident.name;
+    let email = resident.email || null;
+    if (updates && Object.prototype.hasOwnProperty.call(updates, 'email')) {
+      const raw = updates.email ? String(updates.email).trim() : '';
+      if (raw) {
+        const norm = normalizeEmail(raw);
+        if (!norm) throw new AppError(400, 'Please enter a valid email address.', 'INVALID_EMAIL');
+        email = norm;
+      } else {
+        email = null;
+      }
+    }
     const block = updates?.block_or_building ? safeText(updates.block_or_building, 80) : resident.block_or_building;
     const room = updates?.room_or_flat ? safeText(updates.room_or_flat, 40) : resident.room_or_flat;
     const identifier = updates?.identifier ? safeText(updates.identifier, 64).toUpperCase() : resident.identifier;
@@ -265,16 +290,17 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
     // 1. Update resident status in MySQL first (source of truth)
     await db.query(
       `UPDATE residents
-       SET name = ?, identifier = ?, block_or_building = ?, room_or_flat = ?, zone = ?,
+       SET name = ?, email = ?, identifier = ?, block_or_building = ?, room_or_flat = ?, zone = ?,
            status = 'approved', rejection_reason = NULL, approved_by = ?, approved_at = NOW()
        WHERE id = ?`,
-      [name, identifier, block, room, zone, actorId, resident.id]
+      [name, email, identifier, block, room, zone, actorId, resident.id]
     );
 
-    // 2. SAVE automation: upsert Kipps Contact with custom fields + tags + stage
+    // 2. SAVE automation: upsert Kipps Contact with custom fields + tags + stage + optional email
     const syncResult = await kipps.upsertContact({
       phone: resident.phone,
       name,
+      email,
       existingContactId: resident.kipps_contact_id,
       stage: 'Registered',
       addTags: ['approved-resident'],
@@ -326,6 +352,7 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
       id: resident.id,
       status: 'approved',
       name,
+      email,
       identifier,
       block_or_building: block,
       room_or_flat: room,
@@ -446,7 +473,7 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
 
     return db.query(
       `SELECT r.id, r.property_id, p.name AS property_name, p.type AS property_type,
-              r.name, r.phone, r.identifier, r.block_or_building, r.room_or_flat, r.zone,
+              r.name, r.phone, r.email, r.identifier, r.block_or_building, r.room_or_flat, r.zone,
               r.status, r.roster_match, r.rejection_reason, r.approved_at,
               r.kipps_contact_id, r.kipps_sync_status, r.created_at
        FROM residents r

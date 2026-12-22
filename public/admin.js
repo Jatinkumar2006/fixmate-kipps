@@ -319,6 +319,7 @@
   function openEditModal(resident) {
     document.getElementById('edit-id').value = String(resident.id);
     document.getElementById('edit-name').value = resident.name;
+    document.getElementById('edit-email').value = resident.email || '';
     document.getElementById('edit-identifier').value = resident.identifier;
     document.getElementById('edit-block').value = resident.block_or_building;
     document.getElementById('edit-room').value = resident.room_or_flat;
@@ -363,6 +364,13 @@
       phoneSpan.style.color = '#5a6782';
       phoneSpan.textContent = r.phone;
       nameTd.appendChild(phoneSpan);
+      if (r.email) {
+        nameTd.appendChild(document.createElement('br'));
+        const emailSpan = document.createElement('small');
+        emailSpan.style.color = '#5a6782';
+        emailSpan.textContent = r.email;
+        nameTd.appendChild(emailSpan);
+      }
       tr.appendChild(nameTd);
 
       const locTd = document.createElement('td');
@@ -666,6 +674,7 @@
         body: JSON.stringify({
           updates: {
             name: document.getElementById('edit-name').value.trim(),
+            email: document.getElementById('edit-email').value.trim(),
             identifier: document.getElementById('edit-identifier').value.trim(),
             block_or_building: document.getElementById('edit-block').value.trim(),
             room_or_flat: document.getElementById('edit-room').value.trim(),

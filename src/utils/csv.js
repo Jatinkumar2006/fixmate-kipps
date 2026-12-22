@@ -48,6 +48,7 @@ function normalizeHeader(h) {
 const HEADER_ALIASES = {
   identifier: ['identifier', 'roll_no', 'roll_number', 'roll', 'flat_no', 'flat_number', 'employee_id', 'emp_id', 'id'],
   name: ['name', 'full_name', 'student_name', 'resident_name', 'employee_name'],
+  email: ['email', 'email_id', 'email_address', 'mail', 'e_mail'],
   block_or_building: ['block_or_building', 'block', 'hostel', 'building', 'tower', 'wing', 'floor'],
   room_or_flat: ['room_or_flat', 'room', 'room_no', 'room_number', 'flat', 'flat_no', 'desk', 'cabin'],
   zone: ['zone', 'area', 'section'],
@@ -101,4 +102,16 @@ function safeText(val, maxLen = 255) {
   return String(val).trim().slice(0, maxLen);
 }
 
-module.exports = { parseCsv, parseCsvLine, mapHeader, safeText };
+/**
+ * Normalize and validate an optional email address.
+ * Returns lowercase email string if valid, null if empty or invalid.
+ */
+function normalizeEmail(input) {
+  if (input === null || input === undefined) return null;
+  const s = String(input).trim().toLowerCase();
+  if (!s || s.length > 160) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s)) return null;
+  return s;
+}
+
+module.exports = { parseCsv, parseCsvLine, mapHeader, safeText, normalizeEmail };

@@ -6,6 +6,7 @@
   const blockInput = document.getElementById('block_or_building');
   const roomInput = document.getElementById('room_or_flat');
   const phoneInput = document.getElementById('phone');
+  const emailInput = document.getElementById('email');
   const lookupBtn = document.getElementById('lookup-btn');
   const submitBtn = document.getElementById('submit-btn');
   const rosterStatus = document.getElementById('roster-status');
@@ -98,6 +99,7 @@
         nameInput.value = data.entry.name || '';
         blockInput.value = data.entry.block_or_building || '';
         roomInput.value = data.entry.room_or_flat || '';
+        if (data.entry.email) emailInput.value = data.entry.email;
         showAlert(
           rosterStatus,
           'success',
@@ -129,6 +131,7 @@
       block_or_building: blockInput.value.trim(),
       room_or_flat: roomInput.value.trim(),
       phone: phoneInput.value.trim(),
+      email: emailInput.value.trim() || undefined,
     };
 
     try {
@@ -154,6 +157,7 @@
         ['Name', data.name],
         ['Location', `${data.block_or_building}, ${data.room_or_flat} (${data.zone})`],
         ['Mobile', data.phone],
+        ...(data.email ? [['Email', data.email]] : []),
         ['Verification', data.roster_match ? 'Verified against official records' : 'Manual check needed'],
         ['Status', data.status],
       ];

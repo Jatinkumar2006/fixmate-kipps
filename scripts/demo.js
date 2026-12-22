@@ -80,8 +80,9 @@ function createDemoDb() {
       if (s.startsWith('INSERT INTO residents')) {
         const row = {
           id: state.nextResidentId++, property_id: params[0], name: params[1], phone: params[2],
-          identifier: params[3], block_or_building: params[4], room_or_flat: params[5], zone: params[6],
-          status: 'pending', roster_match: params[7], rejection_reason: null, kipps_contact_id: null, kipps_sync_status: null,
+          email: params[3], identifier: params[4], block_or_building: params[5], room_or_flat: params[6],
+          zone: params[7], status: 'pending', roster_match: params[8], rejection_reason: null,
+          kipps_contact_id: null, kipps_sync_status: null,
         };
         state.residents.push(row);
         return { insertId: row.id };
@@ -90,9 +91,9 @@ function createDemoDb() {
         const r = state.residents.find((x) => x.id === params[0]);
         return r ? [{ ...r, property_name: state.properties[0].name, property_type: 'hostel', admin_label: 'Chief Warden' }] : [];
       }
-      if (s.startsWith('UPDATE residents SET name = ?')) {
-        const r = state.residents.find((x) => x.id === params[6]);
-        if (r) Object.assign(r, { name: params[0], identifier: params[1], block_or_building: params[2], room_or_flat: params[3], zone: params[4], status: 'approved', approved_by: params[5] });
+      if (s.startsWith('UPDATE residents SET name = ?, email = ?')) {
+        const r = state.residents.find((x) => x.id === params[7]);
+        if (r) Object.assign(r, { name: params[0], email: params[1], identifier: params[2], block_or_building: params[3], room_or_flat: params[4], zone: params[5], status: 'approved', approved_by: params[6] });
         return { affectedRows: 1 };
       }
       if (s.startsWith('UPDATE residents SET kipps_contact_id = ?, kipps_sync_status = ? WHERE id = ?')) {

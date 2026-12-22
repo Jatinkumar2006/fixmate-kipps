@@ -149,6 +149,7 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
   async function upsertContact({
     phone,
     name,
+    email = null,
     existingContactId = null,
     stage = null,
     addTags = [],
@@ -156,6 +157,7 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
     customFields = {},
     source = 'MANUAL',
   }) {
+    const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
     const mergedFieldsPreview = { ...customFields };
     if (stage) mergedFieldsPreview.stage = stage;
     const mirroredTag = stage ? stageToTag(stage) : null;
@@ -210,6 +212,7 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
         const patchBody = {
           ...(first_name ? { first_name } : {}),
           ...(last_name !== null ? { last_name } : {}),
+          ...(cleanEmail ? { email: cleanEmail } : {}),
           tags: nextTags,
           custom_fields: nextCustomFields,
         };
@@ -232,6 +235,7 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
         first_name,
         last_name,
         phone_number: phone,
+        ...(cleanEmail ? { email: cleanEmail } : {}),
         tags: nextTags,
         custom_fields: mergedFieldsPreview,
         source,

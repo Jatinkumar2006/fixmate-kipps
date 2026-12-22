@@ -47,6 +47,7 @@ router.post('/roster/lookup', registerLimiter, async (req, res, next) => {
       entry: {
         identifier: entry.identifier,
         name: entry.name,
+        email: entry.email || null,
         block_or_building: entry.block_or_building,
         room_or_flat: entry.room_or_flat,
         zone: entry.zone,

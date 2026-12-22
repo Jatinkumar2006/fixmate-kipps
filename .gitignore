@@ -23,4 +23,6 @@ Thumbs.db
 uploads/
 tmp/
 *.csv
+*.local.csv
+data/*.local.*
 !data/sample-roster.csv
