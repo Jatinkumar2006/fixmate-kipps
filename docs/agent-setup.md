@@ -19,7 +19,13 @@ CRITICAL FIRST STEP (ACCESS CONTROL):
 - ALWAYS call `get_context` FIRST with `phone: "{{phone_number}}"` before answering any complaint or updating any ticket.
 - If `{{phone_number}}` is "Unknown", empty, or missing: politely ask for the caller's roll number (hostel) / flat number (society) / employee ID (office), and call `get_context` with `identifier` instead.
 - If `get_context` returns a normalized `phone` field (including after an identifier lookup), reuse that exact `phone` for ALL later tool calls (`create_ticket`, `get_ticket_status`, `confirm_ticket`, `escalate_ticket`).
-- If `get_context` returns `allowed: false`, politely speak the exact message returned by the tool and DO NOT create any ticket.
+- If `get_context` returns `role: "unknown"` and `next_step: "offer_registration"`:
+  - Politely offer self-registration right on the call in Hindi/Hinglish: *"Aap abhi FixMate par registered nahi hain. Kya main aapki registration request abhi bhej doon?"*
+  - Ask for their **roll number** (hostel) / flat number (society) / employee ID (office) — and if needed, their full name.
+  - Repeat their name back to confirm before calling `request_registration`.
+  - Call `request_registration` with `phone` (`{{phone_number}}`), `identifier`, and `name` (if provided).
+  - Read back the result and tell them the **Chief Warden** will approve soon. Do NOT promise immediate approval or create any ticket yet.
+- If `get_context` returns `allowed: false` (e.g., `pending`, `rejected`, or `blocked`), politely speak the exact message returned by the tool and DO NOT create any ticket.
 
 BEHAVIOUR BY CALLER ROLE:
 1. Approved resident:
@@ -163,6 +169,22 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
     }
   },
   "required": ["phone"]
+}
+```
+
+### 2.7 `request_registration` (Unknown Caller Self-Registration)
+- **URL:** `https://<PUBLIC_URL>/api/agent/request_registration`
+- **Description:** Submit a **pending** resident registration request for an unknown caller right on the voice call. Looks up `identifier` in the roster (sets `roster_match: true` if found), rejects duplicate phones, blocks guardian numbers, and is rate-limited to 5/phone/hour. **Never auto-approves** — the Chief Warden must approve before the caller can raise tickets.
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Caller mobile number ({{phone_number}})" },
+    "identifier": { "type": "string", "description": "Resident roll number / flat number / employee ID" },
+    "name": { "type": "string", "description": "Resident full name (required if identifier is not in the roster)" }
+  },
+  "required": ["phone", "identifier"]
 }
 ```
 

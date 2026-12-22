@@ -117,6 +117,23 @@ Replace `<PUBLIC_URL>` with your Cloudflare Tunnel / ngrok / Railway URL, and `<
 
 ---
 
+### Tool 7: `request_registration` (Voice Self-Registration for Unknown Callers)
+- **Name:** `request_registration`
+- **Method:** `POST`
+- **URL:** `https://fixmate-kipps-production.up.railway.app/api/agent/request_registration`
+- **Pre-tool message:** `Ek second, main aapki registration request Chief Warden ko bhej raha hoon.`
+- **Description:** `Call this when get_context returns role "unknown" and next_step "offer_registration", ONLY after offering registration, collecting the caller's roll number (or flat/employee ID), and confirming their name back. Always creates a PENDING request (never auto-approves). Rejects duplicate phones and guardian numbers. Rate-limited to 5 requests per phone per hour.`
+- **Headers:** `x-api-key: <AGENT_API_KEY>`, `Content-Type: application/json`
+- **Parameters / Attributes:**
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `phone` | `string` | **Yes** | Caller's own mobile number from `{{phone_number}}` (normalized to E.164). |
+| `identifier` | `string` | **Yes** | Resident's roll number (hostel), flat number (society), or employee ID (office). |
+| `name` | `string` | No | Caller's full name (optional if matched in roster; required if not found in roster). |
+
+---
+
 ## 2. AI Tab Values
 - **System Prompt:** Copy the full prompt from [docs/agent-setup.md](file:///d:/fixmate%20project/docs/agent-setup.md) — confirm line 1 is literally:
   ```text

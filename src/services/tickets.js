@@ -15,7 +15,8 @@ const defaultDb = require('../db');
 const defaultKipps = require('./kipps');
 const { createKippsSyncService } = require('./kippsSync');
 const { getChannel } = require('./channels');
-const { normalizePhone } = require('../utils/phone');
+const { normalizePhone, hashGuardianPhone, maskPhone } = require('../utils/phone');
+const { writeAuditLog } = require('./audit');
 const {
   CATEGORIES,
   PRIORITIES,
@@ -214,8 +215,9 @@ function createTicketService({
         allowed: false,
         role: 'unknown',
         status: 'unregistered',
+        next_step: 'offer_registration',
         phone,
-        message: `Aap FixMate par registered nahi hain. Kripya pehle ${registerUrl} par register kijiye.`,
+        message: `Aap FixMate par registered nahi hain. Main aapki registration request abhi bhej sakta hoon, ya aap ${registerUrl} par register kar sakte hain.`,
       };
     }
 
@@ -226,7 +228,7 @@ function createTicketService({
         role: 'resident',
         status: 'pending',
         phone,
-        message: 'Aapka registration abhi approve nahi hua, warden ke approval ka wait kijiye.',
+        message: 'Aapka registration abhi approve nahi hua, Chief Warden ke approval ka wait kijiye.',
       };
     }
     if (resident.status === 'rejected' || resident.status === 'blocked') {
@@ -1114,6 +1116,162 @@ function createTicketService({
     };
   }
 
+  /**
+   * Voice self-registration for unknown callers (`POST /api/agent/request_registration`).
+   * - Phone must come from caller and normalize to E.164.
+   * - Rejects duplicate phones cleanly.
+   * - Applies guardian-number hash blocklist check.
+   * - Matches `identifier` in default property's `roster`; pre-fills name/block/room/zone/email if matched.
+   * - NEVER auto-approves — always creates `status = 'pending'`.
+   */
+  async function requestRegistration({ phone: rawPhone, identifier: rawIdentifier, name: rawName = null, propertyId = 1 }) {
+    const rawStr = rawPhone === null || rawPhone === undefined ? '' : String(rawPhone).trim();
+    const isUnknownPhone = !rawStr || ['unknown', 'anonymous', 'null', 'none', '{{phone_number}}'].includes(rawStr.toLowerCase());
+    const phone = isUnknownPhone ? null : normalizePhone(rawStr);
+    if (!phone) {
+      return {
+        ok: false,
+        created: false,
+        code: 'INVALID_PHONE',
+        message: 'Aapka mobile number sahi se nahi mila. Kripya apne registered SIM number se call kijiye ya website par register kijiye.',
+      };
+    }
+
+    const identifier = safeText(rawIdentifier, 64).toUpperCase();
+    if (!identifier) {
+      return {
+        ok: false,
+        created: false,
+        code: 'MISSING_IDENTIFIER',
+        message: 'Registration ke liye apna roll number ya flat number batayein.',
+      };
+    }
+
+    const propId = Number(propertyId) || 1;
+    const propRows = await db.query(
+      'SELECT id, name, type, admin_label FROM properties WHERE id = ? LIMIT 1',
+      [propId]
+    );
+    const property = propRows[0] || { id: 1, name: 'MBM Boys Hostel, Jodhpur', admin_label: 'Chief Warden' };
+    const adminLabel = property.admin_label || 'Chief Warden';
+
+    // 1. Reject duplicate phone with spoken-friendly status message
+    const existing = await db.query(
+      'SELECT id, status, name FROM residents WHERE phone = ? LIMIT 1',
+      [phone]
+    );
+    if (existing.length > 0) {
+      const ex = existing[0];
+      if (ex.status === 'pending') {
+        return {
+          ok: false,
+          created: false,
+          duplicate: true,
+          status: 'pending',
+          code: 'DUPLICATE_PHONE',
+          message: `Aapka registration pehle se pending hai. ${adminLabel} ke approval ka wait kijiye.`,
+        };
+      }
+      if (ex.status === 'approved') {
+        return {
+          ok: false,
+          created: false,
+          duplicate: true,
+          status: 'approved',
+          code: 'ALREADY_APPROVED',
+          message: 'Aapka number pehle se approved hai. Aap seedha apni complaint bata sakte hain.',
+        };
+      }
+      return {
+        ok: false,
+        created: false,
+        duplicate: true,
+        status: ex.status,
+        code: 'DUPLICATE_PHONE',
+        message: `Yeh number pehle se ${ex.status} hai. Kripya ${adminLabel} se sampark kijiye.`,
+      };
+    }
+
+    // 2. Guardian / parent number block (hash-only check)
+    const guardianHash = hashGuardianPhone(phone, cfg.security?.guardianHashSalt);
+    if (guardianHash) {
+      const gRows = await db.query(
+        'SELECT id FROM guardian_phone_hashes WHERE property_id = ? AND phone_hash = ? LIMIT 1',
+        [property.id, guardianHash]
+      );
+      if (gRows.length > 0) {
+        return {
+          ok: false,
+          created: false,
+          code: 'GUARDIAN_NUMBER_BLOCKED',
+          message: 'Yeh guardian ka number lag raha hai. Kripya apna khud ka mobile number use kijiye.',
+        };
+      }
+    }
+
+    // 3. Look up identifier in official roster for the default property
+    const rosterRows = await db.query(
+      `SELECT id, identifier, name, email, block_or_building, room_or_flat, zone
+       FROM roster
+       WHERE property_id = ? AND UPPER(identifier) = ?
+       LIMIT 1`,
+      [property.id, identifier]
+    );
+    const matched = rosterRows[0] || null;
+    const rosterMatch = Boolean(matched);
+
+    const name = rosterMatch && matched.name ? matched.name : safeText(rawName, 120);
+    if (!name) {
+      return {
+        ok: false,
+        created: false,
+        roster_match: false,
+        code: 'NEED_NAME',
+        message: `Roll number ${identifier} records mein nahi mila. Kripya apna poora naam batayein taaki request bhej sakein.`,
+      };
+    }
+
+    const email = rosterMatch && matched.email ? matched.email : null;
+    const block = rosterMatch && matched.block_or_building ? matched.block_or_building : 'Pending Verification';
+    const room = rosterMatch && matched.room_or_flat ? matched.room_or_flat : 'TBD';
+    const zone = rosterMatch && matched.zone ? matched.zone : 'General';
+
+    // 4. ALWAYS create as pending (never auto-approve)
+    const ins = await db.query(
+      `INSERT INTO residents
+        (property_id, name, phone, email, identifier, block_or_building, room_or_flat, zone, status, roster_match)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      [property.id, name, phone, email, identifier, block, room, zone, rosterMatch ? 1 : 0]
+    );
+
+    try {
+      await writeAuditLog(db, {
+        actorId: null,
+        action: 'resident.voice_self_register',
+        target: `resident:${ins.insertId} id:${identifier} phone:${maskPhone(phone)} roster_match:${rosterMatch}`,
+      });
+    } catch {
+      // Non-fatal
+    }
+
+    return {
+      ok: true,
+      created: true,
+      id: ins.insertId,
+      name,
+      phone,
+      identifier,
+      block_or_building: block,
+      room_or_flat: room,
+      zone,
+      status: 'pending',
+      roster_match: rosterMatch,
+      message: rosterMatch
+        ? `Dhanyavaad ${name}. Aapki registration request (${identifier}) bhej di gayi hai. ${adminLabel} jald approve kar denge.`
+        : `Dhanyavaad ${name}. Aapki manual registration request bhej di gayi hai. ${adminLabel} check karke jald approve kar denge.`,
+    };
+  }
+
   return {
     getContext,
     createTicket,
@@ -1122,6 +1280,7 @@ function createTicketService({
     confirmTicket,
     escalateTicket,
     handlePostCallWebhook,
+    requestRegistration,
     buildTicketHistorySummary,
     loadTicketFull,
     syncResidentStageForTicket,

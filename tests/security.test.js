@@ -119,6 +119,38 @@ test('app protects /api/admin/* and serves /register & /admin with helmet header
       phone: '+919829200001',
     });
     assert.equal(ctxQueryOnly.status, 401);
+
+    // request_registration requires x-api-key
+    const regNoKey = await makeRequest(server, 'POST', '/api/agent/request_registration', {}, {
+      phone: '+919829300099', identifier: 'MBM2024CS099', name: 'Test',
+    });
+    assert.equal(regNoKey.status, 401);
+  } finally {
+    server.close();
+  }
+});
+
+test('selfRegisterLimiter caps requests at 5 per phone per hour', async () => {
+  const express = require('express');
+  const { createSelfRegisterLimiter } = require('../src/middleware/rateLimit');
+  const app = express();
+  app.use(express.json());
+  app.post('/test-reg', createSelfRegisterLimiter({ max: 5, windowMs: 60 * 60 * 1000 }), (req, res) => {
+    res.json({ ok: true });
+  });
+  const server = app.listen(0);
+  try {
+    for (let i = 0; i < 5; i++) {
+      const r = await makeRequest(server, 'POST', '/test-reg', {}, { phone: '9829400001' });
+      assert.equal(r.status, 200);
+    }
+    // 6th call with normalized equivalent phone -> 429
+    const blocked = await makeRequest(server, 'POST', '/test-reg', {}, { phone: '+91 98294-00001' });
+    assert.equal(blocked.status, 429);
+
+    // Different phone still allowed
+    const other = await makeRequest(server, 'POST', '/test-reg', {}, { phone: '+919829400002' });
+    assert.equal(other.status, 200);
   } finally {
     server.close();
   }

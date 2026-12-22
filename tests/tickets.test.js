@@ -4,12 +4,22 @@ const assert = require('node:assert/strict');
 const { createTicketService } = require('../src/services/tickets');
 const { createKippsSyncService } = require('../src/services/kippsSync');
 const { createKippsClient } = require('../src/services/kipps');
+const { hashGuardianPhone } = require('../src/utils/phone');
 
 function createTicketMockDb() {
   const state = {
     properties: [
       { id: 1, name: 'MBM Boys Hostel, Jodhpur', type: 'hostel', admin_label: 'Chief Warden', admin_phone: '+919829000001' },
     ],
+    roster: [
+      {
+        id: 1, property_id: 1, identifier: 'MBM2024CS010', name: 'Dev Joshi', email: 'dev@example.com',
+        block_or_building: 'Block A', room_or_flat: '110', zone: 'Block A - Floor 1',
+      },
+    ],
+    guardianHashes: new Set([hashGuardianPhone('+919829990010', 'unit-salt')]),
+    auditLog: [],
+    nextResidentId: 10,
     users: [
       { id: 1, property_id: 1, role: 'admin', name: 'Chief Warden', phone: '+919829000001', status: 'active' },
     ],
@@ -180,6 +190,40 @@ function createTicketMockDb() {
             technician_name: state.staff.find((x) => x.id === t.assigned_to)?.name || null,
           }));
       }
+      if (s.startsWith('SELECT id, name, type, admin_label FROM properties')) {
+        return state.properties.filter((p) => p.id === params[0]);
+      }
+      if (s.startsWith('SELECT id, status, name FROM residents WHERE phone = ?')) {
+        return state.residents.filter((r) => r.phone === params[0]);
+      }
+      if (s.startsWith('SELECT id FROM guardian_phone_hashes')) {
+        return state.guardianHashes.has(params[1]) ? [{ id: 1 }] : [];
+      }
+      if (s.includes('FROM roster WHERE property_id = ? AND UPPER(identifier) = ?')) {
+        return state.roster.filter((r) => r.property_id === params[0] && r.identifier.toUpperCase() === params[1]);
+      }
+      if (s.startsWith('INSERT INTO residents')) {
+        const row = {
+          id: state.nextResidentId++,
+          property_id: params[0],
+          name: params[1],
+          phone: params[2],
+          email: params[3],
+          identifier: params[4],
+          block_or_building: params[5],
+          room_or_flat: params[6],
+          zone: params[7],
+          status: 'pending',
+          roster_match: params[8],
+          kipps_contact_id: null,
+        };
+        state.residents.push(row);
+        return { insertId: row.id };
+      }
+      if (s.startsWith('INSERT INTO audit_log')) {
+        state.auditLog.push({ actorId: params[0], action: params[1], target: params[2] });
+        return { insertId: state.auditLog.length };
+      }
       throw new Error(`Unhandled mock SQL: ${s}`);
     },
   };
@@ -231,6 +275,7 @@ test('getContext enforces role-based access control', async () => {
   const pending = await svc.getContext('+919829200003');
   assert.equal(pending.allowed, false);
   assert.match(pending.message, /approve nahi hua/);
+  assert.match(pending.message, /Chief Warden/);
 
   const blocked = await svc.getContext('+919829200004');
   assert.equal(blocked.allowed, false);
@@ -238,6 +283,8 @@ test('getContext enforces role-based access control', async () => {
 
   const unknown = await svc.getContext('+919829999999');
   assert.equal(unknown.allowed, false);
+  assert.equal(unknown.role, 'unknown');
+  assert.equal(unknown.next_step, 'offer_registration');
   assert.match(unknown.message, /fixmate\.test\/register/);
 });
 
@@ -379,4 +426,57 @@ test('identifier fallback resolves approved residents only when ALLOW_IDENTIFIER
   const denied = await svcOff.getContext('Unknown', { identifier: 'MBM2024CS001' });
   assert.equal(denied.allowed, false);
   assert.equal(denied.status, 'identifier_fallback_disabled');
+});
+
+test('requestRegistration handles roster match, manual check, duplicate, guardian block, and never auto-approves', async () => {
+  const db = createTicketMockDb();
+  const svc = createTicketService({
+    db,
+    kipps: createFakeKipps(),
+    cfg: { ...cfg, security: { guardianHashSalt: 'unit-salt' } },
+  });
+
+  // Invalid / Unknown phone rejected
+  const badPhone = await svc.requestRegistration({ phone: 'Unknown', identifier: 'MBM2024CS010' });
+  assert.equal(badPhone.ok, false);
+  assert.equal(badPhone.code, 'INVALID_PHONE');
+
+  // Guardian phone blocked
+  const guardian = await svc.requestRegistration({ phone: '9829990010', identifier: 'MBM2024CS010' });
+  assert.equal(guardian.ok, false);
+  assert.equal(guardian.code, 'GUARDIAN_NUMBER_BLOCKED');
+
+  // Duplicate approved phone rejected clearly
+  const dup = await svc.requestRegistration({ phone: '9829200001', identifier: 'MBM2024CS010' });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.code, 'ALREADY_APPROVED');
+
+  // Roster-matched new caller -> creates PENDING using roster details (never auto-approves)
+  const matched = await svc.requestRegistration({ phone: '9829300010', identifier: 'mbm2024cs010' });
+  assert.equal(matched.ok, true);
+  assert.equal(matched.created, true);
+  assert.equal(matched.status, 'pending');
+  assert.equal(matched.roster_match, true);
+  assert.equal(matched.name, 'Dev Joshi');
+  assert.equal(matched.room_or_flat, '110');
+  assert.match(matched.message, /Chief Warden/);
+
+  // Non-roster without name asks for name
+  const needName = await svc.requestRegistration({ phone: '9829300011', identifier: 'MBM2024NEW77' });
+  assert.equal(needName.ok, false);
+  assert.equal(needName.code, 'NEED_NAME');
+
+  // Non-roster with name -> creates PENDING with roster_match=false
+  const manual = await svc.requestRegistration({ phone: '9829300011', identifier: 'MBM2024NEW77', name: 'Karan New' });
+  assert.equal(manual.ok, true);
+  assert.equal(manual.status, 'pending');
+  assert.equal(manual.roster_match, false);
+  assert.equal(manual.name, 'Karan New');
+
+  // Repeating same pending phone rejected
+  const dupPending = await svc.requestRegistration({ phone: '9829300011', identifier: 'MBM2024NEW77', name: 'Karan New' });
+  assert.equal(dupPending.ok, false);
+  assert.equal(dupPending.duplicate, true);
+  assert.equal(dupPending.status, 'pending');
 });

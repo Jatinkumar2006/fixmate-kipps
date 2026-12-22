@@ -5,6 +5,7 @@
 
 const express = require('express');
 const { requireAgentKey, requireAgentKeyOrQueryKey } = require('../middleware/auth');
+const { selfRegisterLimiter } = require('../middleware/rateLimit');
 const { AppError } = require('../middleware/errors');
 const { CATEGORIES, PRIORITIES } = require('../utils/rules');
 const ticketService = require('../services/tickets');
@@ -160,6 +161,32 @@ router.post('/post_call_webhook', requireAgentKeyOrQueryKey, async (req, res, ne
     const body = requireObjectBody(req);
     const result = await ticketService.handlePostCallWebhook(body);
     return res.status(result.created ? 201 : 200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/**
+ * Voice self-registration for unknown callers.
+ * Rate-limited to 5 requests per phone per hour. Never auto-approves.
+ */
+router.post('/request_registration', requireAgentKey, selfRegisterLimiter, async (req, res, next) => {
+  try {
+    const body = requireObjectBody(req);
+    const rawName = body.name ?? body.full_name ?? null;
+    if (rawName !== null && rawName !== undefined && typeof rawName !== 'string') {
+      throw new AppError(400, 'name must be a string', 'INVALID_NAME');
+    }
+    if (typeof rawName === 'string' && rawName.length > 120) {
+      throw new AppError(400, 'name is too long', 'INVALID_NAME');
+    }
+    const result = await ticketService.requestRegistration({
+      phone: readPhone(body),
+      identifier: readIdentifier(body),
+      name: typeof rawName === 'string' ? rawName.trim() : null,
+    });
+    const status = result.created ? 201 : (result.duplicate ? 409 : (result.ok ? 200 : 400));
+    return res.status(status).json(result);
   } catch (err) {
     return next(err);
   }

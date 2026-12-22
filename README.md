@@ -84,7 +84,7 @@ Because Kipps OpenAPI has no native `stage` field on Contacts (`docs/kipps-notes
 - **Update Contact (`PATCH /api/v1/contacts/contacts/{id}/`):** **replaces `tags`** (so `src/services/kipps.js` reads and merges existing tags before patching) and **merges `custom_fields`** using field **names**.
 
 ### 3. Kipps Voicebot Usage
-- **Inbound complaint calls:** Voicebot follows the prompt in [docs/agent-setup.md](file:///d:/fixmate%20project/docs/agent-setup.md) and calls `get_context`, `create_ticket`, `get_ticket_status`, `update_ticket`, `confirm_ticket`, and `escalate_ticket` (all secured with constant-time `x-api-key`).
+- **Inbound complaint calls:** Voicebot follows the prompt in [docs/agent-setup.md](file:///d:/fixmate%20project/docs/agent-setup.md) and calls `get_context`, `request_registration` (voice self-registration for unknown callers — creates a **pending** record only, never auto-approves, rate-limited 5/phone/hour), `create_ticket`, `get_ticket_status`, `update_ticket`, `confirm_ticket`, and `escalate_ticket` (all secured with constant-time `x-api-key`).
 - **Outbound technician & Chief Warden calls:** Routed through `src/services/channels/voice.js` → Kipps Campaign Workflow Webhook (`POST /campaign/webhook/{campaign_uuid}/inbound/`) when `MOCK_CALLS=false`. When `MOCK_CALLS=true`, calls are safely logged to `call_logs` without dialing.
 - **Post-call webhook fallback:** If your Kipps Voicebot plan does not support live custom HTTP tool calls, configure `Voicebot.webhook_url` to `POST /api/agent/post_call_webhook` (plain-JSON, idempotent on `call_id` / `room_name`).
 
