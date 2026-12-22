@@ -10,13 +10,12 @@ API title/version: `Kipps AI API` — `1.0.0 (v1)`
 
 ## 1. Auth Header Format
 
-| Item | OpenAPI finding |
-|---|---|
-| Security scheme | `components.securitySchemes.ApiKey`: `type: apiKey`, `in: header`, `name: Authorization` |
-| Exact prefix/format | **AMBIGUOUS in schema** — schema does not state whether `Authorization` expects `Bearer <key>`, `Api-Key <key>`, `Token <key>`, or raw `<key>`. |
-| Tenant header | `GET /tenant/user-profile/` explicitly requires header `X-Organization-ID: <org-uuid>`. Other endpoints do not list it as required, so test both with and without it if needed. |
-| Alternative login | `POST /api/login/` takes `{ username, password }` → returns JWT `{ access, refresh }`. |
-| **Verification plan** | `scripts/recon.js` tests `Authorization: Api-Key`, `Bearer`, `Token`, raw, and `X-API-Key` against `GET /api/v1/contacts/contacts/?page=1&page_size=1` and prints only which format succeeds. |
+| Item | OpenAPI finding | Live recon result (`scripts/recon.js`, 21 Dec 2026) |
+|---|---|---|
+| Security scheme | `components.securitySchemes.ApiKey`: `type: apiKey`, `in: header`, `name: Authorization` | **Confirmed:** `Authorization: Api-Key <key>` returns **`HTTP 200`**. `Bearer`, `Token`, raw `<key>`, and `X-API-Key` all return `HTTP 401`. |
+| Env var | Configure via `KIPPS_AUTH_PREFIX` | Set **`KIPPS_AUTH_PREFIX=Api-Key`** in `.env`. |
+| Tenant header | `GET /tenant/user-profile/` requires `X-Organization-ID: <org-uuid>`. | Not required on Contacts/Voicebot/Campaigns endpoints. |
+| Alternative login | `POST /api/login/` takes `{ username, password }` → returns JWT `{ access, refresh }`. | — |
 
 ---
 
@@ -57,18 +56,21 @@ API title/version: `Kipps AI API` — `1.0.0 (v1)`
   }
   ```
 - **Allowed `source` enum values:** `CSV`, `META_ADS`, `GOOGLE_ADS`, `ZOHO_CRM`, `LINKEDIN_ADS`, `GOOGLE_SHEET`, `WEB_CALL`, `PHONE_CALL`, `WHATSAPP`, `WORKFLOW_WEBHOOK`, `VOICE_CALL`, `MANUAL`, `MCP`.
-- **Response (`201`):** `ContactCreateUpdate` (note: schema does **not** list `id` in `ContactCreateUpdate` response — `scripts/recon.js` will verify if the live API returns `id` or if we must follow up with `?search=<phone>`).
+- **Response (`201`):** OpenAPI schema (`ContactCreateUpdate`) omits `id`, **but live recon confirmed `POST /api/v1/contacts/contacts/` DOES return `id` (UUID)** along with `first_name`, `last_name`, `phone_number`, `email`, `tags`, `custom_fields`, `source`, `assignee`, `assignee_name`, `created_at`, `updated_at`.
 
 ### Update
 - **Full update:** `PUT /api/v1/contacts/contacts/{id}/` (`id` = UUID, body `ContactCreateUpdateRequest`) → `200`
 - **Partial update:** `PATCH /api/v1/contacts/contacts/{id}/` (`id` = UUID, body `PatchedContactCreateUpdateRequest` — all fields optional) → `200`
+  - **Live recon confirmed behavior:**
+    - `tags`: **REPLACES** the existing tag array (so `src/services/kipps.js` always GETs & merges existing tags before PATCHing, removing old `stage:*` tags).
+    - `custom_fields`: **MERGES** keys (existing keys not in the PATCH body are preserved) and accepts field **names** (not UUIDs).
 - **From call:** `POST /api/v1/contacts/contacts/from-call/` body `{ phone_call_id, caller_number }` → `{ message, contact_id: integer }`.
 - **Bulk import:** `POST /api/v1/contacts/contacts/bulk_upload/` (multipart `csv_file`, `column_mapping`) and `POST /api/v1/contacts/contacts/bulk_upload_text/` (`{ csv_text }`, first row header: `phone_number`, `first_name`, `last_name`, `email`, `tags`, extra cols become custom fields).
 - **Delete:** **NOT FOUND** in OpenAPI (even though endpoint descriptions warn about deletion, no `DELETE` operation is exposed in the schema).
 
 ### Fallback / Gap Notes
-- If `POST` response omits `id`, upsert helper in `src/services/kipps.js` does: search by phone → if found `PATCH /{id}/`, else `POST /` then re-fetch UUID by phone if missing.
-- Verify with `scripts/recon.js` whether `PATCH` **merges** or **replaces** `tags` and `custom_fields` (and whether `custom_fields` expects field **names** or field **UUIDs**).
+- Even though live `POST` returns `id`, `src/services/kipps.js` retains the `?search=<phone>` fallback in case a response ever omits it.
+- Live recon confirmed `custom_fields` already includes `category`, `last_ticket_id`, `priority`, `rating`, `room`, `stage`, `zone`, and `tags` already contains category/priority/alert tags. `voicebots`, `campaigns`, and `whatsapp-agents` returned `0` prior to dashboard setup.
 
 ---
 

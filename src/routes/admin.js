@@ -56,7 +56,7 @@ router.get('/residents', async (req, res, next) => {
        FROM tickets
        ORDER BY id DESC`
     );
-    const activeSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated']);
+    const activeSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated', 'resolved']);
     const latestActive = new Map();
     const latestClosed = new Map();
     for (const t of ticketRows) {

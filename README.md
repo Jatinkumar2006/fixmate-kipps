@@ -78,12 +78,17 @@ Because Kipps OpenAPI has no native `stage` field on Contacts (`docs/kipps-notes
 | Access / Status Tags | `tags[]` | `approved-resident`, `rejected`, `blocked` |
 | Alert Tags | `tags[]` | `escalated`, `repeat-zone` |
 
-### 2. Kipps Voicebot Usage
+### 2. Kipps API Behavior (Verified Live via `scripts/recon.js`)
+- **Auth header:** `Authorization: Api-Key <key>` (set `KIPPS_AUTH_PREFIX=Api-Key`; `Bearer`, `Token`, raw, and `X-API-Key` return `401`).
+- **Create Contact (`POST /api/v1/contacts/contacts/`):** returns `HTTP 201` **with `id` (UUID)** on the live API (even though the OpenAPI schema omits `id`).
+- **Update Contact (`PATCH /api/v1/contacts/contacts/{id}/`):** **replaces `tags`** (so `src/services/kipps.js` reads and merges existing tags before patching) and **merges `custom_fields`** using field **names**.
+
+### 3. Kipps Voicebot Usage
 - **Inbound complaint calls:** Voicebot follows the prompt in [docs/agent-setup.md](file:///d:/fixmate%20project/docs/agent-setup.md) and calls `get_context`, `create_ticket`, `get_ticket_status`, `update_ticket`, `confirm_ticket`, and `escalate_ticket` (all secured with constant-time `x-api-key`).
 - **Outbound technician & Chief Warden calls:** Routed through `src/services/channels/voice.js` → Kipps Campaign Workflow Webhook (`POST /campaign/webhook/{campaign_uuid}/inbound/`) when `MOCK_CALLS=false`. When `MOCK_CALLS=true`, calls are safely logged to `call_logs` without dialing.
 - **Post-call webhook fallback:** If your Kipps Voicebot plan does not support live custom HTTP tool calls, configure `Voicebot.webhook_url` to `POST /api/agent/post_call_webhook` (plain-JSON, idempotent on `call_id` / `room_name`).
 
-### 3. Channel Note (WhatsApp)
+### 4. Channel Note (WhatsApp)
 The builder has no WhatsApp Business account yet (Meta display-name approval takes 24–72h, error `131037`). FixMate keeps WhatsApp fully implemented behind the shared channel adapter ([src/services/channels/whatsapp.js](file:///d:/fixmate%20project/src/services/channels/whatsapp.js)) using Kipps' template-send endpoints (`ACTIVE_CHANNEL=whatsapp`). **Voice is the primary channel.** Confirm with `tech@kipps.ai` that Contacts + Voice agent satisfies the dual-channel rule.
 
 ---
@@ -112,7 +117,7 @@ Key environment variables (see [.env.example](file:///d:/fixmate%20project/.env.
 | `MOCK_CALLS` | `true` logs outbound voice/WA dispatches to `call_logs` instead of calling Kipps |
 | `ACTIVE_CHANNEL` | `voice` (default) or `whatsapp` |
 | `KIPPS_API_KEY` | Your Kipps API key (**never commit `.env`**) |
-| `KIPPS_AUTH_PREFIX` | `Authorization` header prefix: `none` (default raw key), `Bearer`, `Api-Key`, `Token` |
+| `KIPPS_AUTH_PREFIX` | `Authorization` header prefix: **`Api-Key`** (confirmed live; also supports `none`, `Bearer`, `Token`) |
 | `KIPPS_OUTBOUND_CAMPAIGN_UUID` | Campaign UUID used when `MOCK_CALLS=false` |
 | `AGENT_API_KEY` | Shared secret sent in `x-api-key` header by Kipps tools / webhook |
 | `SESSION_SECRET` | Random secret for `express-session` httpOnly cookies |

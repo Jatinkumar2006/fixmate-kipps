@@ -6,6 +6,7 @@ const { createScheduler } = require('../src/services/scheduler');
 
 function createLifecycleMockDb() {
   const activeSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated']);
+  const syncActiveSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated', 'resolved']);
   const state = {
     properties: [
       { id: 1, name: 'MBM Boys Hostel, Jodhpur', type: 'hostel', admin_label: 'Chief Warden', admin_phone: '+919829000001' },
@@ -71,7 +72,7 @@ function createLifecycleMockDb() {
       if (s.includes('FROM tickets') && s.includes('WHERE assigned_to = ?')) return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status));
       if (s.includes('FROM tickets WHERE resident_id = ? AND status IN')) {
         return state.tickets
-          .filter((t) => t.resident_id === params[0] && activeSet.has(t.status))
+          .filter((t) => t.resident_id === params[0] && syncActiveSet.has(t.status))
           .sort((a, b) => b.id - a.id)
           .slice(0, 1);
       }
@@ -193,6 +194,7 @@ test('update_ticket enforces technician ownership and sends resident confirmatio
   const resolved = await svc.updateTicket({ phone: '+919829100001', ticketId: t.ticket.id, status: 'resolved', note: 'fixed' });
   assert.equal(resolved.ok, true);
   assert.equal(resolved.stage, 'Resolved');
+  assert.equal(kipps.synced.at(-1).stage, 'Resolved');
   assert.ok(resolved.resident_prompt.ok);
 });
 

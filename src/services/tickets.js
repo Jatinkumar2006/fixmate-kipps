@@ -607,7 +607,7 @@ function createTicketService({
       activeRows = await db.query(
         `SELECT id, category, priority, status, zone
          FROM tickets
-         WHERE resident_id = ? AND status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated')
+         WHERE resident_id = ? AND status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated', 'resolved')
          ORDER BY id DESC
          LIMIT 1`,
         [ticket.resident_id]
