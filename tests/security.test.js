@@ -82,12 +82,34 @@ test('app protects /api/admin/* and serves /register & /admin with helmet header
     assert.ok(regPage.headers['content-security-policy']);
     assert.ok(regPage.headers['x-content-type-options'] === 'nosniff');
     assert.match(regPage.body, /Register your number/);
+    assert.match(regPage.body, /\/assets\/fixmate-logo-light\.png/);
+    assert.match(regPage.body, /\/assets\/fixmate-logo-dark\.png/);
+    assert.match(regPage.body, /\/assets\/favicon\.svg/);
+    assert.match(regPage.body, /<head>[\s\S]*\/public\/theme\.js[\s\S]*<\/head>/);
     assert.doesNotMatch(regPage.body, /fonts\.googleapis|fonts\.gstatic|https?:\/\//i);
 
     const adminPage = await makeRequest(server, 'GET', '/admin');
     assert.equal(adminPage.status, 200);
     assert.match(adminPage.body, /Chief Warden login/);
+    assert.match(adminPage.body, /\/assets\/fixmate-logo-light\.png/);
+    assert.match(adminPage.body, /\/assets\/fixmate-logo-dark\.png/);
+    assert.match(adminPage.body, /\/assets\/favicon\.svg/);
+    assert.match(adminPage.body, /<head>[\s\S]*\/public\/theme\.js[\s\S]*<\/head>/);
     assert.doesNotMatch(adminPage.body, /fonts\.googleapis|fonts\.gstatic|https?:\/\//i);
+
+    const darkLogo = await makeRequest(server, 'GET', '/assets/fixmate-logo-dark.png');
+    assert.equal(darkLogo.status, 200);
+    assert.match(darkLogo.headers['content-type'] || '', /image\/png/);
+    assert.match(darkLogo.headers['cache-control'] || '', /max-age=/);
+
+    const lightLogo = await makeRequest(server, 'GET', '/assets/fixmate-logo-light.png');
+    assert.equal(lightLogo.status, 200);
+    assert.match(lightLogo.headers['content-type'] || '', /image\/png/);
+    assert.match(lightLogo.headers['cache-control'] || '', /max-age=/);
+
+    const favicon = await makeRequest(server, 'GET', '/assets/favicon.svg');
+    assert.equal(favicon.status, 200);
+    assert.match(favicon.headers['content-type'] || '', /image\/svg\+xml/);
 
     // Input validation sweep on agent routes
     const authHeaders = { 'x-api-key': 'secret-test-agent-key' };

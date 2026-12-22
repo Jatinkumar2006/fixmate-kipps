@@ -4,12 +4,19 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>FixMate — Chief Warden desk</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+  <script src="/public/theme.js"></script>
   <link rel="stylesheet" href="/public/styles.css" />
 </head>
 <body>
   <header>
-    <a class="logo" href="/register">Fix<span>Mate</span></a>
-    <span id="role-pill" class="pill pill-role">Chief Warden</span>
+    <div class="brand">
+      <a class="logo" href="/admin" aria-label="FixMate">
+        <img class="logo-img logo-light" src="/assets/fixmate-logo-light.png" alt="FixMate" width="2466" height="720" />
+        <img class="logo-img logo-dark" src="/assets/fixmate-logo-dark.png" alt="FixMate" width="2466" height="720" />
+      </a>
+      <span id="role-pill" class="pill pill-role">Chief Warden</span>
+    </div>
     <a class="nav-link" href="/register">Register</a>
     <a class="nav-link active" href="/admin">Chief Warden desk</a>
     <button type="button" id="pending-top-btn" class="go btn-sm hidden">
@@ -302,7 +309,6 @@
     </div>
   </div>
 
-  <script src="/public/theme.js"></script>
   <script src="/public/admin.js"></script>
 </body>
 </html>

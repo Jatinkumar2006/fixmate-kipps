@@ -106,6 +106,7 @@ header {
   gap: 14px;
   align-items: center;
   flex-wrap: wrap;
+  min-height: 71px;
   padding: 14px 4vw;
   border-bottom: 3px solid var(--acc);
   background: var(--bg);
@@ -114,16 +115,54 @@ header {
   z-index: 20;
 }
 
-.logo {
-  font-weight: 800;
-  font-size: 24px;
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   margin-right: auto;
-  text-decoration: none;
-  letter-spacing: -0.03em;
 }
 
-.logo span {
-  color: var(--accText);
+.logo {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  text-decoration: none;
+  margin-right: auto;
+}
+
+.brand .logo {
+  margin-right: 0;
+}
+
+.logo-img {
+  display: block;
+  height: 40px;
+  width: auto;
+}
+
+.logo-dark {
+  display: none;
+}
+
+.logo-light {
+  display: block;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .logo-light {
+    display: none;
+  }
+  :root:not([data-theme='light']) .logo-dark {
+    display: block;
+  }
+}
+
+:root[data-theme='dark'] .logo-light {
+  display: none;
+}
+
+:root[data-theme='dark'] .logo-dark {
+  display: block;
 }
 
 .nav-link {
@@ -737,6 +776,12 @@ textarea {
 }
 
 @media (max-width: 780px) {
+  header {
+    min-height: 63px;
+  }
+  .logo-img {
+    height: 32px;
+  }
   .reg,
   .admin,
   .alerts-split {

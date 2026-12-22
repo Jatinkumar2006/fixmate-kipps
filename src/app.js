@@ -70,6 +70,7 @@ function createApp() {
 
   // Static portal assets
   const publicDir = path.resolve(__dirname, '..', 'public');
+  app.use('/assets', express.static(path.join(publicDir, 'assets'), { maxAge: '7d' }));
   app.use('/public', express.static(publicDir));
 
   // Page routes
