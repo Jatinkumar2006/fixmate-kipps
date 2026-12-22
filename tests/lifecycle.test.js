@@ -340,4 +340,63 @@ test('Kipps Contact stage reflects latest ACTIVE ticket, not whichever closed la
   // Once Ticket #2 is ALSO closed -> Contact drops to Closed
   await svc.confirmTicket({ phone: '+919829200001', ticketId: t2.ticket.id, confirmed: true });
   assert.equal(kipps.synced.at(-1).stage, 'Closed');
+  // Stale escalated/category/priority tags MUST be listed in removeTags
+  assert.ok(kipps.synced.at(-1).removeTags.includes('escalated'));
+  assert.ok(kipps.synced.at(-1).removeTags.includes('electrical'));
+  assert.ok(kipps.synced.at(-1).removeTags.includes('plumbing'));
+  assert.ok(kipps.synced.at(-1).removeTags.includes('normal'));
+  assert.equal(kipps.synced.at(-1).addTags.includes('escalated'), false);
+});
+
+test('end-to-end kipps.upsertContact removes escalated and stale category/priority tags when ticket closes', async () => {
+  const { createKippsClient } = require('../src/services/kipps');
+  const contactStore = {
+    id: 'k-1',
+    phone_number: '+919829200001',
+    first_name: 'Aarav',
+    last_name: 'Sharma',
+    tags: [
+      { name: 'approved-resident' },
+      { name: 'electrical' },
+      { name: 'urgent' },
+      { name: 'escalated' },
+      { name: 'stage:escalated' },
+    ],
+    custom_fields: { stage: 'Escalated' },
+  };
+  let patchedBody = null;
+  const http = {
+    async get(url) {
+      if (url.endsWith('/custom-fields/')) return { data: [{ id: 'cf-1', name: 'stage' }] };
+      return { data: contactStore };
+    },
+    async patch(_url, body) {
+      patchedBody = body;
+      return { data: { ...contactStore, ...body } };
+    },
+  };
+  const realKipps = createKippsClient({
+    http,
+    cfg: { kipps: { baseUrl: 'https://backend.kipps.ai', apiKey: 'fake-key', authPrefix: 'Api-Key', orgId: '' } },
+  });
+
+  const db = createLifecycleMockDb();
+  const svc = createTicketService({ db, kipps: realKipps, cfg });
+
+  const t = await svc.createTicket({ phone: '+919829200001', description: 'nal leak ho raha hai' });
+  // Switching to a new active plumbing/normal ticket drops stale electrical/urgent/escalated
+  assert.ok(patchedBody.tags.includes('plumbing'));
+  assert.ok(patchedBody.tags.includes('normal'));
+  assert.ok(patchedBody.tags.includes('stage:assigned'));
+  assert.equal(patchedBody.tags.includes('electrical'), false);
+  assert.equal(patchedBody.tags.includes('urgent'), false);
+  assert.equal(patchedBody.tags.includes('escalated'), false);
+
+  // Sync current contactStore tags before closing
+  contactStore.tags = patchedBody.tags.map((name) => ({ name }));
+
+  // Closing the only active ticket leaves only approved-resident + stage:closed
+  await svc.confirmTicket({ phone: '+919829200001', ticketId: t.ticket.id, confirmed: true });
+  assert.deepEqual(patchedBody.tags.sort(), ['approved-resident', 'stage:closed']);
+  assert.equal(patchedBody.custom_fields.stage, 'Closed');
 });

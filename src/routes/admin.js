@@ -81,7 +81,7 @@ router.get('/residents', async (req, res, next) => {
           if (act.status === 'escalated') kippsTags.push('escalated');
         } else if (cls) {
           kippsStage = 'Closed';
-          kippsTags.push(cls.category, cls.priority, stageToTag(kippsStage));
+          kippsTags.push(stageToTag(kippsStage));
         } else {
           kippsStage = 'Registered';
           kippsTags.push(stageToTag(kippsStage));

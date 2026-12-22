@@ -17,12 +17,16 @@ const { createKippsSyncService } = require('./kippsSync');
 const { getChannel } = require('./channels');
 const { normalizePhone } = require('../utils/phone');
 const {
+  CATEGORIES,
+  PRIORITIES,
   classifyComplaint,
   computeDueAt,
   deriveZone,
   getTimers,
   TICKET_STATUS_TO_STAGE,
 } = require('../utils/rules');
+
+const MANAGED_TICKET_TAGS = Object.freeze([...CATEGORIES, ...PRIORITIES, 'escalated']);
 const { safeText } = require('../utils/csv');
 const { AppError } = require('../middleware/errors');
 
@@ -383,7 +387,10 @@ function createTicketService({
 
     // 6. SAVE automation: sync Kipps Contact (stage single_select + mirrored stage:<slug> tag + failure-safe retry)
     const addTags = [classified.category, classified.priority, 'approved-resident'];
+    if (isSafety) addTags.push('escalated');
     if (repeat.isRepeat) addTags.push('repeat-zone');
+    const keepSet = new Set(addTags.map((t) => String(t).toLowerCase()));
+    const removeTags = MANAGED_TICKET_TAGS.filter((t) => !keepSet.has(t));
 
     const syncRes = await kippsSync.syncContactSafe({
       entityType: 'ticket',
@@ -394,6 +401,7 @@ function createTicketService({
         existingContactId: resident.kipps_contact_id,
         stage,
         addTags,
+        removeTags,
         customFields: {
           role: 'resident',
           property: resident.property_name,
@@ -599,7 +607,9 @@ function createTicketService({
   /**
    * Compute and sync Kipps Contact stage & tags from the resident's LATEST ACTIVE ticket
    * (never overwritten by a closed ticket while another ticket is still active).
-   * If no active ticket exists: uses "Closed" if the resident has any closed ticket, else "Registered".
+   * Removes stale `escalated`, category, and priority tags so tags reflect ONLY the latest active ticket.
+   * If no active ticket exists: uses "Closed" (if any closed ticket exists) or "Registered",
+   * with NO stale category/priority/escalated tags.
    */
   async function syncResidentStageForTicket(ticket, fallbackStage, extraTags = [], extraFields = {}) {
     let activeRows = [];
@@ -608,15 +618,15 @@ function createTicketService({
         `SELECT id, category, priority, status, zone
          FROM tickets
          WHERE resident_id = ? AND status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated', 'resolved')
-         ORDER BY id DESC
-         LIMIT 1`,
+         ORDER BY id DESC`,
         [ticket.resident_id]
       );
     } catch {
       activeRows = [];
     }
 
-    let sourceTicket = activeRows[0] || null;
+    const sourceTicket = activeRows[0] || null;
+    const hasActiveEscalated = activeRows.some((t) => t.status === 'escalated');
     let resolvedStage;
     let tags;
     let customFields;
@@ -624,7 +634,7 @@ function createTicketService({
     if (sourceTicket) {
       resolvedStage = TICKET_STATUS_TO_STAGE[sourceTicket.status] || fallbackStage;
       tags = ['approved-resident', sourceTicket.category, sourceTicket.priority, ...extraTags];
-      if (sourceTicket.status === 'escalated') tags.push('escalated');
+      if (hasActiveEscalated) tags.push('escalated');
       customFields = {
         role: 'resident',
         property: ticket.property_name,
@@ -649,9 +659,8 @@ function createTicketService({
       }
       const lastClosed = closedRows[0] || null;
       resolvedStage = lastClosed ? 'Closed' : 'Registered';
-      tags = lastClosed
-        ? ['approved-resident', lastClosed.category, lastClosed.priority, ...extraTags]
-        : ['approved-resident', ...extraTags];
+      // Drop stale escalated/category/priority tags when resident has no active ticket
+      tags = ['approved-resident', ...extraTags.filter((t) => t !== 'escalated')];
       customFields = {
         role: 'resident',
         property: ticket.property_name,
@@ -663,6 +672,10 @@ function createTicketService({
       };
     }
 
+    const dedupTags = [...new Set(tags.filter(Boolean))];
+    const keepSet = new Set(dedupTags.map((t) => String(t).toLowerCase()));
+    const removeTags = MANAGED_TICKET_TAGS.filter((t) => !keepSet.has(t));
+
     return kippsSync.syncContactSafe({
       entityType: 'ticket',
       entityId: sourceTicket ? sourceTicket.id : ticket.id,
@@ -671,7 +684,8 @@ function createTicketService({
       upsertPayload: {
         existingContactId: ticket.resident_kipps_contact_id || null,
         stage: resolvedStage,
-        addTags: [...new Set(tags.filter(Boolean))],
+        addTags: dedupTags,
+        removeTags,
         customFields,
         source: ticket.channel === 'whatsapp' ? 'WHATSAPP' : 'VOICE_CALL',
       },

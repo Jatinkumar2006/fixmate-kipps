@@ -127,12 +127,12 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
     if (stage) {
       for (const st of ALL_STAGE_TAGS) removeSet.add(st);
     }
+    const keptExisting = existingNames.filter((name) => !removeSet.has(name.toLowerCase()));
     const out = [];
     const seen = new Set();
-    for (const name of [...existingNames, ...addTags, stage ? stageToTag(stage) : null]) {
+    for (const name of [...keptExisting, ...addTags, stage ? stageToTag(stage) : null]) {
       if (!name) continue;
       const lower = name.toLowerCase();
-      if (removeSet.has(lower) && lower !== (stage ? stageToTag(stage) : '')) continue;
       if (!seen.has(lower)) {
         seen.add(lower);
         out.push(name);
