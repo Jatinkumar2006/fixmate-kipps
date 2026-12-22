@@ -16,6 +16,7 @@ const defaultKipps = require('./kipps');
 const { createKippsSyncService } = require('./kippsSync');
 const { getChannel } = require('./channels');
 const { normalizePhone, hashGuardianPhone, maskPhone } = require('../utils/phone');
+const { insertCallLog } = require('../utils/callLogs');
 const { writeAuditLog } = require('./audit');
 const {
   CATEGORIES,
@@ -455,10 +456,23 @@ function createTicketService({
       await addTicketEvent(ticketId, 'escalated', `Immediate safety escalation to ${resident.admin_label || 'Chief Warden'}`);
     }
     if (callId) {
-      await db.query(
-        'INSERT INTO call_logs (ticket_id, phone, direction, kipps_call_id, outcome) VALUES (?, ?, ?, ?, ?)',
-        [ticketId, resident.phone, 'inbound', String(callId).slice(0, 120), 'received']
-      );
+      await insertCallLog(db, {
+        ticketId,
+        phone: resident.phone,
+        direction: 'inbound',
+        callId: String(callId).slice(0, 120),
+        outcome: 'received',
+        purpose: 'other',
+        recipientRole: 'resident',
+        recipientName: resident.name,
+        recipientId: resident.id,
+        residentId: resident.id,
+        messageText: cleanDescription,
+        category: classified.category,
+        location: ticketLocation,
+        complaintSnapshot: cleanDescription,
+        trigger: 'agent',
+      });
     }
 
     // 5. Repeat-fault check
@@ -556,6 +570,8 @@ function createTicketService({
         adminPhone: resident.admin_phone,
         adminLabel: resident.admin_label || 'Chief Warden',
         summary: `Safety issue: ${cleanDescription.slice(0, 140)}`,
+        purpose: 'safety_alert',
+        trigger: 'agent',
       });
       await addTicketEvent(
         ticketId,
@@ -988,6 +1004,8 @@ function createTicketService({
             adminPhone: ticket.admin_phone,
             adminLabel: ticket.admin_label || 'Chief Warden',
             summary: `Reopened ${nextReopenCount} times. History: ${history}`,
+            purpose: 'chief_warden_escalation',
+            trigger: 'agent',
           });
           await addTicketEvent(id, 'admin_voice_alert', `Reopen escalation call (${escalationCall.outcome})`);
         }
@@ -1063,6 +1081,8 @@ function createTicketService({
           adminPhone: prop.admin_phone,
           adminLabel: prop.admin_label || 'Chief Warden',
           summary: `Call handoff (${cleanReason}) from ${ctx.phone}`,
+          purpose: 'chief_warden_escalation',
+          trigger: 'agent',
         });
       }
       return {
@@ -1106,6 +1126,8 @@ function createTicketService({
         adminPhone: ticket.admin_phone,
         adminLabel: ticket.admin_label || 'Chief Warden',
         summary: `Reason: ${cleanReason}. History: ${history}`,
+        purpose: 'chief_warden_escalation',
+        trigger: ctx.role === 'admin' ? 'admin' : 'agent',
       });
       await addTicketEvent(id, 'admin_voice_alert', `Escalation voice call (${escalationCall.outcome})`);
     }

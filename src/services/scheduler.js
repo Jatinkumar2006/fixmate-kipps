@@ -54,7 +54,7 @@ function createScheduler({
     try {
       // 1a. PRE-SLOT REMINDERS (assigned/reopened with no scheduled_for yet; due_at = deadline to commit a slot)
       const overdueRows = await db.query(
-        `SELECT t.id, t.category, t.priority, t.location, t.zone, t.description, t.due_at,
+        `SELECT t.id, t.resident_id, t.category, t.priority, t.location, t.zone, t.description, t.due_at,
                 t.assigned_to, s.name AS technician_name, s.phone AS technician_phone
          FROM tickets t
          JOIN staff s ON s.id = t.assigned_to
@@ -82,7 +82,7 @@ function createScheduler({
       // 1b. SCHEDULED PRE-VISIT REMINDER (30 min before scheduled_for; 1 min in DEMO_MODE)
       const preVisitCutoff = new Date(now.getTime() + timers.scheduledReminderBeforeMinutes * 60 * 1000);
       const scheduledRemRows = await db.query(
-        `SELECT t.id, t.category, t.priority, t.location, t.zone, t.description, t.scheduled_for,
+        `SELECT t.id, t.resident_id, t.category, t.priority, t.location, t.zone, t.description, t.scheduled_for,
                 t.assigned_to, s.name AS technician_name, s.phone AS technician_phone
          FROM tickets t
          JOIN staff s ON s.id = t.assigned_to
@@ -148,6 +148,8 @@ function createScheduler({
           adminPhone: t.admin_phone,
           adminLabel: t.admin_label || 'Chief Warden',
           summary: `Overdue escalation. History: ${history}`,
+          purpose: 'chief_warden_escalation',
+          trigger: 'scheduler',
         });
         await tickets.syncResidentStageForTicket(t, 'Escalated', ['escalated']);
         stats.escalations++;
@@ -189,6 +191,8 @@ function createScheduler({
           adminPhone: t.admin_phone,
           adminLabel: t.admin_label || 'Chief Warden',
           summary: `Missed scheduled slot (${scheduledLabel.full} IST). History: ${history}`,
+          purpose: 'chief_warden_escalation',
+          trigger: 'scheduler',
         });
         await tickets.syncResidentStageForTicket(t, 'Escalated', ['escalated']);
         stats.escalations++;
@@ -197,7 +201,7 @@ function createScheduler({
       // 3. VOICE FALLBACK (technician silent after reminder)
       const voiceCutoff = new Date(now.getTime() - timers.voiceFallbackAfterReminderMinutes * 60 * 1000);
       const voiceRows = await db.query(
-        `SELECT t.id, t.category, t.priority, t.location, t.description,
+        `SELECT t.id, t.resident_id, t.assigned_to, t.category, t.priority, t.location, t.description,
                 s.name AS technician_name, s.phone AS technician_phone
          FROM tickets t
          JOIN staff s ON s.id = t.assigned_to
@@ -215,7 +219,9 @@ function createScheduler({
         );
         const callRes = await voiceFallback.sendReminder({
           ticket: t,
-          technician: { name: t.technician_name, phone: t.technician_phone },
+          technician: { id: t.assigned_to, name: t.technician_name, phone: t.technician_phone },
+          purpose: 'technician_voice_fallback',
+          trigger: 'scheduler',
         });
         await tickets.addTicketEvent(
           t.id,
@@ -228,7 +234,7 @@ function createScheduler({
       // 4. NEXT-DAY RATING CHECK-IN (closed > ratingDelayMinutes, no rating, not asked yet)
       const ratingCutoff = new Date(now.getTime() - timers.ratingDelayMinutes * 60 * 1000);
       const ratingRows = await db.query(
-        `SELECT t.id, t.category, t.location,
+        `SELECT t.id, t.resident_id, t.category, t.location, t.description,
                 r.name AS resident_name, r.phone AS resident_phone
          FROM tickets t
          JOIN residents r ON r.id = t.resident_id

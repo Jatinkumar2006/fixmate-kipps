@@ -775,6 +775,87 @@ textarea {
   font-size: 12px;
 }
 
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.inline-check {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.filter-bar {
+  align-items: center;
+}
+
+.input-sm {
+  width: 100px;
+}
+
+.pill-info {
+  background: var(--soft);
+  color: var(--accText);
+  border: 1px solid var(--acc);
+}
+
+.calls-table td {
+  vertical-align: top;
+}
+
+.clickable-row {
+  cursor: pointer;
+}
+
+.clickable-row:hover {
+  background: var(--soft);
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accText);
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.msg-text {
+  max-width: 280px;
+  white-space: normal;
+  font-size: 13px;
+}
+
+.msg-details summary {
+  cursor: pointer;
+  color: var(--accText);
+  font-size: 13px;
+  max-width: 260px;
+}
+
+.msg-full {
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: var(--soft);
+  border-radius: 6px;
+  max-width: 340px;
+  white-space: normal;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.activity-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.activity-call {
+  border-left: 3px solid var(--acc);
+  padding-left: 10px;
+}
+
 @media (max-width: 780px) {
   header {
     min-height: 63px;

@@ -24,7 +24,7 @@ FixMate turns word-of-mouth maintenance into an accountable, automated workflow 
    - **Safety outbound guard:** when `MOCK_CALLS=false`, only E.164 numbers in `OUTBOUND_ALLOWLIST` are dialed; everything else is mock-logged (`blocked_not_allowlisted`).
    - **Resolution confirmation loop** ("haan" closes + rating check-in; "nahi" clears slot, reopens, asks technician for a new slot, informs Chief Warden; 2nd reopen auto-escalates).
    - **Repeat-fault detection** (3+ tickets in same property + zone + category within 30 days → `repeat-zone` tag + Chief Warden alert once per 7 days).
-5. **Admin Dashboard (`/admin`):** Live counts (open, late, escalated, fixed, pending approvals), ticket detail timeline (`ticket_events`), escalated list, repeat-fault zones, residents with Kipps stage/tags, CSV roster import, technician management, audit & call logs.
+5. **Admin Dashboard (`/admin`):** Live counts (open, late, escalated, fixed, pending approvals), unified chronological ticket **Activity** view (ticket events + calls in one story), escalated list, repeat-fault zones, residents with Kipps stage/tags, CSV roster import, technician management, human-readable **Audit log**, and **audit-ready Call logs** (purpose, role/name, ticket context, complaint snapshot, expandable spoken text, plain-English result labels such as `Simulated (demo mode)`, last-4 phone masking with admin-only `"Show full numbers"` toggle, filters, and formula-safe CSV export).
 
 > **Source of truth:** Full tickets and `ticket_events` history live in **MySQL**. Each **Kipps Contact** holds the person's **current stage, tags, and custom fields** — always computed from their latest **ACTIVE** ticket (or `Closed` / `Registered` when none are active).
 

@@ -30,8 +30,11 @@
   const ticketModal = document.getElementById('ticket-modal');
   const tmTitle = document.getElementById('tm-title');
   const tmMeta = document.getElementById('tm-meta');
-  const tmTimeline = document.getElementById('tm-timeline');
-  const tmCalls = document.getElementById('tm-calls');
+  const tmActivity = document.getElementById('tm-activity');
+
+  const callsShowPhones = document.getElementById('calls-show-phones');
+  const callsFilterForm = document.getElementById('calls-filter-form');
+  const auditFilterForm = document.getElementById('audit-filter-form');
 
   const editModal = document.getElementById('edit-modal');
   const editForm = document.getElementById('edit-approve-form');
@@ -132,9 +135,75 @@
     tabPendingBadge.classList.toggle('hidden', n <= 0);
   }
 
+  function outcomePillClass(tone) {
+    if (tone === 'ok') return 'pill-ok';
+    if (tone === 'warn') return 'pill-warn';
+    if (tone === 'bad') return 'pill-bad';
+    if (tone === 'info') return 'pill-info';
+    return 'pill-role';
+  }
+
+  function buildCallFilterParams() {
+    const params = new URLSearchParams();
+    const ticketId = document.getElementById('calls-filter-ticket').value.trim();
+    const purpose = document.getElementById('calls-filter-purpose').value;
+    const role = document.getElementById('calls-filter-role').value;
+    const outcome = document.getElementById('calls-filter-outcome').value;
+    const from = document.getElementById('calls-filter-from').value;
+    const to = document.getElementById('calls-filter-to').value;
+    const search = document.getElementById('calls-filter-search').value.trim();
+    if (ticketId) params.set('ticket_id', ticketId);
+    if (purpose) params.set('purpose', purpose);
+    if (role) params.set('role', role);
+    if (outcome) params.set('outcome', outcome);
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    if (search) params.set('search', search);
+    if (callsShowPhones.checked) params.set('show_phones', 'true');
+    return params;
+  }
+
+  function buildAuditFilterParams() {
+    const params = new URLSearchParams();
+    const from = document.getElementById('audit-filter-from').value;
+    const to = document.getElementById('audit-filter-to').value;
+    const search = document.getElementById('audit-filter-search').value.trim();
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    if (search) params.set('search', search);
+    return params;
+  }
+
+  function makeExpandableText(text, previewLen = 70) {
+    const clean = String(text || '').trim();
+    if (!clean) {
+      const span = document.createElement('span');
+      span.className = 'muted';
+      span.textContent = '—';
+      return span;
+    }
+    if (clean.length <= previewLen) {
+      const div = document.createElement('div');
+      div.className = 'msg-text';
+      div.textContent = clean;
+      return div;
+    }
+    const details = document.createElement('details');
+    details.className = 'msg-details';
+    const summary = document.createElement('summary');
+    summary.textContent = `${clean.slice(0, previewLen)}…`;
+    const full = document.createElement('div');
+    full.className = 'msg-full';
+    full.textContent = clean;
+    details.appendChild(summary);
+    details.appendChild(full);
+    return details;
+  }
+
   async function openTicketModal(ticketId) {
     try {
-      const data = await api(`/api/admin/tickets/${ticketId}`);
+      const qs = callsShowPhones.checked ? '?show_phones=true' : '';
+      const data = await api(`/api/admin/tickets/${ticketId}${qs}`);
       const t = data.ticket;
       tmTitle.textContent = `Ticket #${t.id} — ${t.category}`;
 
@@ -143,7 +212,7 @@
         ['Status', t.status],
         ['Priority', t.priority],
         ['Location', `${t.location} (${t.zone})`],
-        ['Resident', `${t.resident_name} (${t.resident_phone})`],
+        ['Resident', `${t.resident_name} (${callsShowPhones.checked ? t.resident_phone : `••••${String(t.resident_phone || '').replace(/\D/g, '').slice(-4)}`})`],
         ['Technician', t.technician_name ? `${t.technician_name} (${t.technician_category})` : 'Unassigned'],
         ['Description', t.description],
         ...(t.availability ? [['Resident availability', t.availability]] : []),
@@ -162,42 +231,46 @@
         tmMeta.appendChild(p);
       }
 
-      tmTimeline.textContent = '';
-      if (!(data.events || []).length) {
+      tmActivity.textContent = '';
+      const items = data.activity || [];
+      if (!items.length) {
         const li = document.createElement('li');
-        li.textContent = 'No events recorded yet.';
-        tmTimeline.appendChild(li);
+        li.textContent = 'No activity recorded yet.';
+        tmActivity.appendChild(li);
       } else {
-        for (const ev of data.events) {
+        for (const item of items) {
           const li = document.createElement('li');
+          li.className = item.kind === 'call' ? 'activity-call' : 'activity-event';
           const top = document.createElement('div');
-          top.appendChild(makePill(ev.event_type, 'pill-role'));
+          top.className = 'activity-head';
+          if (item.kind === 'call') {
+            top.appendChild(makePill(`Call • ${item.title}`, 'pill-info'));
+            top.appendChild(makePill(item.outcome_label || 'Unknown', outcomePillClass(item.outcome_tone)));
+          } else {
+            top.appendChild(makePill(item.title, 'pill-role'));
+          }
           const time = document.createElement('span');
           time.className = 'timeline-time';
-          time.textContent = new Date(ev.created_at).toLocaleString();
+          time.textContent = new Date(item.created_at).toLocaleString();
           top.appendChild(time);
           li.appendChild(top);
-          if (ev.note) {
+
+          if (item.kind === 'call') {
+            const toLine = document.createElement('div');
+            toLine.className = 'timeline-note muted';
+            const who = [item.recipient_role, item.recipient_name, item.phone].filter(Boolean).join(' • ');
+            toLine.textContent = `${item.direction === 'inbound' ? 'From' : 'To'}: ${who || '—'}${item.trigger ? ` (trigger: ${item.trigger})` : ''}`;
+            li.appendChild(toLine);
+            if (item.message_text) {
+              li.appendChild(makeExpandableText(item.message_text, 110));
+            }
+          } else if (item.detail) {
             const note = document.createElement('div');
             note.className = 'timeline-note';
-            note.textContent = ev.note;
+            note.textContent = item.detail;
             li.appendChild(note);
           }
-          tmTimeline.appendChild(li);
-        }
-      }
-
-      tmCalls.textContent = '';
-      if (!(data.call_logs || []).length) {
-        const p = document.createElement('p');
-        p.textContent = 'No call logs for this ticket.';
-        tmCalls.appendChild(p);
-      } else {
-        for (const c of data.call_logs) {
-          const p = document.createElement('p');
-          p.className = 'meta-line';
-          p.textContent = `${new Date(c.created_at).toLocaleString()} • ${c.direction} • ${c.phone} • ${c.outcome || '-'}`;
-          tmCalls.appendChild(p);
+          tmActivity.appendChild(li);
         }
       }
 
@@ -592,31 +665,191 @@
     }
   }
 
-  async function loadAuditAndCalls() {
-    const [auditData, callData] = await Promise.all([
-      api('/api/admin/audit-log'),
-      api('/api/admin/call-logs'),
-    ]);
-    auditTbody.textContent = '';
-    for (const l of auditData.logs || []) {
-      const tr = document.createElement('tr');
-      tr.appendChild(makeCell(new Date(l.created_at).toLocaleString()));
-      tr.appendChild(makeCell(l.actor_name || `User #${l.actor_id || '-'}`));
-      tr.appendChild(makeCell(makePill(l.action)));
-      tr.appendChild(makeCell(l.target || ''));
-      auditTbody.appendChild(tr);
-    }
+  async function loadCallLogs() {
+    const params = buildCallFilterParams();
+    const callData = await api(`/api/admin/call-logs?${params.toString()}`);
     callsTbody.textContent = '';
-    for (const c of callData.call_logs || []) {
+
+    const logs = callData.call_logs || [];
+    if (!logs.length) {
       const tr = document.createElement('tr');
-      tr.appendChild(makeCell(new Date(c.created_at).toLocaleString()));
-      tr.appendChild(makeCell(c.ticket_id ? `#${c.ticket_id}` : '-'));
-      tr.appendChild(makeCell(c.direction));
-      tr.appendChild(makeCell(c.phone));
-      tr.appendChild(makeCell(c.kipps_call_id || '-'));
-      tr.appendChild(makeCell(makePill(c.outcome || 'unknown', 'pill-role')));
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'muted';
+      td.textContent = 'No call logs match the current filters.';
+      tr.appendChild(td);
+      callsTbody.appendChild(tr);
+      return;
+    }
+
+    for (const c of logs) {
+      const tr = document.createElement('tr');
+      if (c.ticket_id) {
+        tr.className = 'clickable-row';
+        tr.addEventListener('click', (e) => {
+          if (e.target.closest('details, summary, a, button')) return;
+          openTicketModal(c.ticket_id);
+        });
+      }
+
+      // Time
+      const timeTd = document.createElement('td');
+      timeTd.textContent = new Date(c.created_at).toLocaleString();
+      if (c.trigger) {
+        const trg = document.createElement('span');
+        trg.className = 'muted small-block';
+        trg.textContent = `Trigger: ${c.trigger}`;
+        timeTd.appendChild(trg);
+      }
+      tr.appendChild(timeTd);
+
+      // Purpose
+      const purposeTd = document.createElement('td');
+      purposeTd.textContent = c.purpose_label || '—';
+      if (c.direction === 'inbound') {
+        const dir = document.createElement('span');
+        dir.className = 'muted small-block';
+        dir.textContent = 'Inbound';
+        purposeTd.appendChild(dir);
+      }
+      tr.appendChild(purposeTd);
+
+      // To (role + name + masked/full phone)
+      const toTd = document.createElement('td');
+      if (c.recipient_name || c.recipient_role) {
+        const top = document.createElement('strong');
+        top.textContent = c.recipient_name || c.recipient_role;
+        toTd.appendChild(top);
+        if (c.recipient_role) {
+          const roleSpan = document.createElement('span');
+          roleSpan.className = 'muted small-block';
+          roleSpan.textContent = c.recipient_role === 'admin' ? 'Chief Warden' : c.recipient_role;
+          toTd.appendChild(roleSpan);
+        }
+      }
+      const phoneSpan = document.createElement('span');
+      phoneSpan.className = 'muted small-block mono';
+      phoneSpan.textContent = c.phone || '—';
+      toTd.appendChild(phoneSpan);
+      tr.appendChild(toTd);
+
+      // About (ticket link, category, location, resident name)
+      const aboutTd = document.createElement('td');
+      if (c.ticket_id) {
+        const link = document.createElement('button');
+        link.type = 'button';
+        link.className = 'link-btn';
+        link.textContent = `Ticket #${c.ticket_id}`;
+        link.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openTicketModal(c.ticket_id);
+        });
+        aboutTd.appendChild(link);
+      }
+      if (c.category) {
+        aboutTd.appendChild(document.createTextNode(' '));
+        aboutTd.appendChild(makePill(c.category));
+      }
+      if (c.location) {
+        const loc = document.createElement('span');
+        loc.className = 'muted small-block';
+        loc.textContent = c.location;
+        aboutTd.appendChild(loc);
+      }
+      if (c.resident_name) {
+        const rn = document.createElement('span');
+        rn.className = 'muted small-block';
+        rn.textContent = `Resident: ${c.resident_name}`;
+        aboutTd.appendChild(rn);
+      }
+      if (!c.ticket_id && !c.category && !c.location && !c.resident_name) {
+        aboutTd.textContent = '—';
+      }
+      tr.appendChild(aboutTd);
+
+      // Complaint snapshot
+      const compTd = document.createElement('td');
+      compTd.textContent = c.complaint_snapshot || '—';
+      tr.appendChild(compTd);
+
+      // What was said (expandable)
+      const msgTd = document.createElement('td');
+      msgTd.appendChild(makeExpandableText(c.message_text, 64));
+      tr.appendChild(msgTd);
+
+      // Result (plain label + colour pill)
+      tr.appendChild(makeCell(makePill(c.outcome_label || 'Unknown', outcomePillClass(c.outcome_tone))));
       callsTbody.appendChild(tr);
     }
+  }
+
+  async function loadAuditLogs() {
+    const params = buildAuditFilterParams();
+    const auditData = await api(`/api/admin/audit-log?${params.toString()}`);
+    auditTbody.textContent = '';
+
+    const logs = auditData.logs || [];
+    if (!logs.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 4;
+      td.className = 'muted';
+      td.textContent = 'No audit entries match the current filters.';
+      tr.appendChild(td);
+      auditTbody.appendChild(tr);
+      return;
+    }
+
+    for (const l of logs) {
+      const tr = document.createElement('tr');
+      tr.appendChild(makeCell(new Date(l.created_at).toLocaleString()));
+
+      const actorTd = document.createElement('td');
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = l.actor_name || 'System';
+      actorTd.appendChild(nameEl);
+      if (l.actor_role) {
+        const rEl = document.createElement('span');
+        rEl.className = 'muted small-block';
+        rEl.textContent = l.actor_role;
+        actorTd.appendChild(rEl);
+      }
+      tr.appendChild(actorTd);
+
+      tr.appendChild(makeCell(l.sentence || l.action || ''));
+
+      const targetTd = document.createElement('td');
+      if (l.target_link && l.target_link.type === 'ticket') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'link-btn';
+        btn.textContent = l.target_link.label;
+        btn.addEventListener('click', () => openTicketModal(l.target_link.id));
+        targetTd.appendChild(btn);
+      } else if (l.target_link && l.target_link.type === 'resident') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'link-btn';
+        btn.textContent = l.target_link.label;
+        btn.addEventListener('click', () => {
+          document.getElementById('filter-status').value = '';
+          document.getElementById('filter-search').value = '';
+          switchTab('residents');
+          loadResidents().catch(() => {});
+        });
+        targetTd.appendChild(btn);
+      } else if (l.target_link) {
+        targetTd.textContent = l.target_link.label;
+      } else {
+        targetTd.textContent = l.target || '—';
+      }
+      tr.appendChild(targetTd);
+      auditTbody.appendChild(tr);
+    }
+  }
+
+  async function loadAuditAndCalls() {
+    await Promise.all([loadAuditLogs(), loadCallLogs()]);
   }
 
   async function loadAll() {
@@ -687,6 +920,35 @@
     loadResidents().catch((err) => showAlert(globalAlert, 'error', err.message));
   });
   document.getElementById('tm-close-btn').addEventListener('click', () => ticketModal.classList.add('hidden'));
+
+  // Call & Audit log filters, masking toggle & CSV export
+  callsShowPhones.addEventListener('change', () => {
+    loadCallLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
+  callsFilterForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    loadCallLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
+  document.getElementById('calls-filter-reset').addEventListener('click', () => {
+    callsFilterForm.reset();
+    loadCallLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
+  document.getElementById('calls-export-btn').addEventListener('click', () => {
+    const params = buildCallFilterParams();
+    window.location.href = `/api/admin/call-logs/export?${params.toString()}`;
+  });
+  auditFilterForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    loadAuditLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
+  document.getElementById('audit-filter-reset').addEventListener('click', () => {
+    auditFilterForm.reset();
+    loadAuditLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
+  document.getElementById('audit-export-btn').addEventListener('click', () => {
+    const params = buildAuditFilterParams();
+    window.location.href = `/api/admin/audit-log/export?${params.toString()}`;
+  });
 
   document.getElementById('bulk-approve-btn').addEventListener('click', async () => {
     if (!window.confirm('Approve all pending residents verified against official records?')) return;

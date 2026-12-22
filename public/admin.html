@@ -224,31 +224,88 @@
 
       <!-- Tab: Call and audit logs -->
       <section id="tab-audit" class="hidden">
-        <h2>Calls</h2>
+        <div class="row mb-sm">
+          <h2 class="spacer">Calls</h2>
+          <label class="checkbox-row inline-check" for="calls-show-phones">
+            <input type="checkbox" id="calls-show-phones" />
+            <span>Show full numbers</span>
+          </label>
+          <button type="button" id="calls-export-btn" class="btn-sm">Export CSV</button>
+        </div>
+
+        <form id="calls-filter-form" class="row mb-md filter-bar">
+          <input type="number" id="calls-filter-ticket" min="1" placeholder="Ticket #" aria-label="Filter by ticket ID" class="input-sm" />
+          <select id="calls-filter-purpose" aria-label="Filter by purpose">
+            <option value="">All purposes</option>
+            <option value="technician_assignment">Job assigned to technician</option>
+            <option value="technician_reminder">Overdue reminder to technician</option>
+            <option value="technician_voice_fallback">Voice follow-up (technician silent)</option>
+            <option value="chief_warden_escalation">Escalated to Chief Warden</option>
+            <option value="safety_alert">Emergency safety alert</option>
+            <option value="resident_resolution_check">Check-in: was issue fixed?</option>
+            <option value="resident_rating_request">Rating request (1–5)</option>
+            <option value="resident_schedule_notice">Visit time shared with resident</option>
+            <option value="repeat_fault_alert">Repeat fault alert</option>
+            <option value="registration_confirmation">Registration approved call</option>
+            <option value="other">Other call</option>
+          </select>
+          <select id="calls-filter-role" aria-label="Filter by role">
+            <option value="">All roles</option>
+            <option value="technician">Technician</option>
+            <option value="resident">Resident</option>
+            <option value="admin">Chief Warden</option>
+            <option value="other">Other</option>
+          </select>
+          <select id="calls-filter-outcome" aria-label="Filter by result">
+            <option value="">All results</option>
+            <option value="mock_logged">Simulated (demo mode)</option>
+            <option value="triggered_via_campaign_webhook">Sent</option>
+            <option value="received">Inbound received</option>
+            <option value="blocked_not_allowlisted">Blocked (not on allowlist)</option>
+            <option value="skipped_no_key">Skipped (not configured)</option>
+          </select>
+          <input type="date" id="calls-filter-from" aria-label="From date" />
+          <input type="date" id="calls-filter-to" aria-label="To date" />
+          <input type="text" id="calls-filter-search" placeholder="Search name, room, text" aria-label="Search call logs" />
+          <button type="submit" class="go btn-sm">Filter</button>
+          <button type="button" id="calls-filter-reset" class="btn-sm">Reset</button>
+        </form>
+
         <div class="scroll mb-md">
-          <table>
+          <table class="calls-table">
             <thead>
               <tr>
                 <th>Time</th>
-                <th>Ticket</th>
-                <th>Direction</th>
-                <th>Phone</th>
-                <th>Call ID</th>
-                <th>Outcome</th>
+                <th>Purpose</th>
+                <th>To</th>
+                <th>About</th>
+                <th>Complaint</th>
+                <th>What was said</th>
+                <th>Result</th>
               </tr>
             </thead>
             <tbody id="calls-tbody"></tbody>
           </table>
         </div>
 
-        <h2 class="mt-lg">Audit</h2>
+        <div class="row mt-lg mb-sm">
+          <h2 class="spacer">Audit log</h2>
+          <button type="button" id="audit-export-btn" class="btn-sm">Export CSV</button>
+        </div>
+        <form id="audit-filter-form" class="row mb-md filter-bar">
+          <input type="date" id="audit-filter-from" aria-label="Audit from date" />
+          <input type="date" id="audit-filter-to" aria-label="Audit to date" />
+          <input type="text" id="audit-filter-search" placeholder="Search actor, action, target" aria-label="Search audit log" />
+          <button type="submit" class="go btn-sm">Filter</button>
+          <button type="button" id="audit-filter-reset" class="btn-sm">Reset</button>
+        </form>
         <div class="scroll">
           <table>
             <thead>
               <tr>
                 <th>Time</th>
-                <th>Who</th>
-                <th>Action</th>
+                <th>Actor</th>
+                <th>What happened</th>
                 <th>Target</th>
               </tr>
             </thead>
@@ -267,10 +324,8 @@
         <button type="button" id="tm-close-btn" class="btn-sm">Close</button>
       </div>
       <div id="tm-meta"></div>
-      <h3 class="mt-md">Event timeline</h3>
-      <ul id="tm-timeline" class="timeline"></ul>
-      <h3 class="mt-md">Call logs</h3>
-      <div id="tm-calls"></div>
+      <h3 class="mt-md">Activity</h3>
+      <ul id="tm-activity" class="timeline"></ul>
     </div>
   </div>
 

@@ -9,6 +9,7 @@ const { config } = require('../config');
 const defaultDb = require('../db');
 const defaultKipps = require('./kipps');
 const { writeAuditLog } = require('./audit');
+const { insertCallLog } = require('../utils/callLogs');
 const { normalizePhone, hashGuardianPhone, maskPhone } = require('../utils/phone');
 const { deriveZone, CATEGORIES, REGISTRATION_STATUSES } = require('../utils/rules');
 const { parseCsv, safeText, normalizeEmail } = require('../utils/csv');
@@ -336,10 +337,21 @@ function createRegistrationService({ db = defaultDb, kipps = defaultKipps, cfg =
         message: msg,
         context: { event: 'resident_approved', resident_id: resident.id },
       });
-      await db.query(
-        'INSERT INTO call_logs (ticket_id, phone, direction, kipps_call_id, outcome) VALUES (NULL, ?, ?, ?, ?)',
-        [resident.phone, 'outbound', confirmationCall.callId, confirmationCall.outcome]
-      );
+      await insertCallLog(db, {
+        ticketId: null,
+        phone: resident.phone,
+        direction: 'outbound',
+        callId: confirmationCall.callId,
+        outcome: confirmationCall.outcome,
+        purpose: 'registration_confirmation',
+        recipientRole: 'resident',
+        recipientName: name,
+        recipientId: resident.id,
+        residentId: resident.id,
+        messageText: msg,
+        location: `${block}, Room ${room}`,
+        trigger: 'admin',
+      });
     }
 
     await writeAuditLog(db, {

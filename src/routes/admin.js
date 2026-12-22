@@ -8,6 +8,15 @@ const { safeText } = require('../utils/csv');
 const { AppError } = require('../middleware/errors');
 const { CATEGORIES, PRIORITIES, TICKET_STATUSES, TICKET_STATUS_TO_STAGE, stageToTag, getTimers } = require('../utils/rules');
 const { config } = require('../config');
+const {
+  CALL_PURPOSES,
+  RECIPIENT_ROLES,
+  PURPOSE_LABELS,
+  formatCallLogRow,
+  formatAuditEntry,
+  parseAuditTarget,
+  toCsv,
+} = require('../utils/callLogs');
 const kippsSync = require('../services/kippsSync');
 const scheduler = require('../services/scheduler');
 
@@ -15,6 +24,150 @@ const router = express.Router();
 
 // All routes below require authenticated admin (Chief Warden / Society Manager / Facility Manager)
 router.use(requireAdmin);
+
+function isShowPhones(val) {
+  return val === 'true' || val === '1' || val === true;
+}
+
+function parseDateParam(val, endOfDay = false) {
+  const s = String(val || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  return endOfDay ? `${s} 23:59:59` : `${s} 00:00:00`;
+}
+
+async function queryCallLogs(query = {}, defaultLimit = 200) {
+  const where = ['1=1'];
+  const params = [];
+
+  if (query.ticket_id !== undefined && String(query.ticket_id).trim() !== '') {
+    const tid = Number(query.ticket_id);
+    if (Number.isInteger(tid) && tid > 0) {
+      where.push('cl.ticket_id = ?');
+      params.push(tid);
+    }
+  }
+  if (query.purpose && CALL_PURPOSES.includes(String(query.purpose).trim())) {
+    where.push('cl.purpose = ?');
+    params.push(String(query.purpose).trim());
+  }
+  if (query.role && RECIPIENT_ROLES.includes(String(query.role).trim())) {
+    where.push('cl.recipient_role = ?');
+    params.push(String(query.role).trim());
+  }
+  if (query.outcome && String(query.outcome).trim()) {
+    const oc = safeText(query.outcome, 40).toLowerCase();
+    where.push('(LOWER(cl.outcome) = ? OR LOWER(cl.outcome) = ?)');
+    params.push(oc, `wa:${oc}`);
+  }
+  const fromDt = parseDateParam(query.from, false);
+  if (fromDt) {
+    where.push('cl.created_at >= ?');
+    params.push(fromDt);
+  }
+  const toDt = parseDateParam(query.to, true);
+  if (toDt) {
+    where.push('cl.created_at <= ?');
+    params.push(toDt);
+  }
+  if (query.search && String(query.search).trim()) {
+    const like = `%${safeText(query.search, 80)}%`;
+    where.push(
+      '(cl.message_text LIKE ? OR cl.complaint_snapshot LIKE ? OR cl.recipient_name LIKE ? OR cl.location LIKE ? OR cl.category LIKE ? OR cl.kipps_call_id LIKE ? OR r.name LIKE ?)'
+    );
+    params.push(like, like, like, like, like, like, like);
+  }
+
+  const limit = Math.min(Math.max(Number(query.limit) || defaultLimit, 1), 1000);
+  const showFullPhone = isShowPhones(query.show_phones);
+
+  const rows = await db.query(
+    `SELECT cl.id, cl.ticket_id, cl.phone, cl.direction, cl.kipps_call_id, cl.outcome,
+            cl.purpose, cl.recipient_role, cl.recipient_name, cl.recipient_id,
+            cl.resident_id, cl.message_text, cl.category, cl.location,
+            cl.complaint_snapshot, cl.\`trigger\`, cl.created_at,
+            COALESCE(r.name, rt.name) AS resident_name
+     FROM call_logs cl
+     LEFT JOIN residents r ON r.id = cl.resident_id
+     LEFT JOIN tickets t ON t.id = cl.ticket_id
+     LEFT JOIN residents rt ON rt.id = t.resident_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY cl.created_at DESC, cl.id DESC
+     LIMIT ?`,
+    [...params, limit]
+  );
+
+  return {
+    showFullPhone,
+    rows: rows.map((row) => formatCallLogRow(row, { showFullPhone })),
+  };
+}
+
+async function queryAuditLogs(query = {}, defaultLimit = 200) {
+  const where = ['1=1'];
+  const params = [];
+
+  const fromDt = parseDateParam(query.from, false);
+  if (fromDt) {
+    where.push('a.created_at >= ?');
+    params.push(fromDt);
+  }
+  const toDt = parseDateParam(query.to, true);
+  if (toDt) {
+    where.push('a.created_at <= ?');
+    params.push(toDt);
+  }
+  if (query.search && String(query.search).trim()) {
+    const like = `%${safeText(query.search, 80)}%`;
+    where.push('(a.action LIKE ? OR a.target LIKE ? OR u.name LIKE ?)');
+    params.push(like, like, like);
+  }
+
+  const limit = Math.min(Math.max(Number(query.limit) || defaultLimit, 1), 1000);
+  const rows = await db.query(
+    `SELECT a.id, a.actor_id, u.name AS actor_name, u.role AS actor_role,
+            p.admin_label AS actor_admin_label, a.action, a.target, a.created_at
+     FROM audit_log a
+     LEFT JOIN users u ON u.id = a.actor_id
+     LEFT JOIN properties p ON p.id = u.property_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY a.created_at DESC, a.id DESC
+     LIMIT ?`,
+    [...params, limit]
+  );
+
+  // Batch-resolve resident, staff, and property names for human-readable audit sentences
+  const residentIds = new Set();
+  const staffIds = new Set();
+  const propertyIds = new Set();
+  for (const r of rows) {
+    const parsed = parseAuditTarget(r.target);
+    if (parsed.resident && /^\d+$/.test(parsed.resident)) residentIds.add(Number(parsed.resident));
+    if (parsed.staff && /^\d+$/.test(parsed.staff)) staffIds.add(Number(parsed.staff));
+    if (parsed.property && /^\d+$/.test(parsed.property)) propertyIds.add(Number(parsed.property));
+  }
+
+  const lookupMaps = { residents: new Map(), staff: new Map(), properties: new Map() };
+  if (residentIds.size > 0) {
+    const ids = [...residentIds];
+    const ph = ids.map(() => '?').join(',');
+    const resRows = await db.query(`SELECT id, name FROM residents WHERE id IN (${ph})`, ids);
+    for (const x of resRows) lookupMaps.residents.set(Number(x.id), x.name);
+  }
+  if (staffIds.size > 0) {
+    const ids = [...staffIds];
+    const ph = ids.map(() => '?').join(',');
+    const stRows = await db.query(`SELECT id, name FROM staff WHERE id IN (${ph})`, ids);
+    for (const x of stRows) lookupMaps.staff.set(Number(x.id), x.name);
+  }
+  if (propertyIds.size > 0) {
+    const ids = [...propertyIds];
+    const ph = ids.map(() => '?').join(',');
+    const prRows = await db.query(`SELECT id, name FROM properties WHERE id IN (${ph})`, ids);
+    for (const x of prRows) lookupMaps.properties.set(Number(x.id), x.name);
+  }
+
+  return rows.map((r) => formatAuditEntry(r, lookupMaps));
+}
 
 router.get('/summary', async (req, res, next) => {
   try {
@@ -288,32 +441,82 @@ router.patch('/properties/:id', async (req, res, next) => {
   }
 });
 
-// --- Audit log ---
+// --- Audit log (human-readable) ---
 router.get('/audit-log', async (req, res, next) => {
   try {
-    const rows = await db.query(
-      `SELECT a.id, a.actor_id, u.name AS actor_name, a.action, a.target, a.created_at
-       FROM audit_log a
-       LEFT JOIN users u ON u.id = a.actor_id
-       ORDER BY a.created_at DESC
-       LIMIT 100`
-    );
-    return res.json({ logs: rows });
+    const logs = await queryAuditLogs(req.query, 200);
+    return res.json({ logs });
   } catch (err) {
     return next(err);
   }
 });
 
-// --- Recent call logs (shows MOCK_CALLS entries cleanly) ---
+router.get('/audit-log/export', async (req, res, next) => {
+  try {
+    const logs = await queryAuditLogs(req.query, 1000);
+    const headers = ['Time', 'Actor', 'Role', 'Action', 'Description', 'Target'];
+    const rows = logs.map((l) => [
+      l.created_at ? new Date(l.created_at).toISOString() : '',
+      l.actor_name || '',
+      l.actor_role || '',
+      l.action || '',
+      l.sentence || '',
+      l.target || '',
+    ]);
+    const csv = toCsv(headers, rows);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="fixmate-audit-log.csv"');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(csv);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// --- Call logs (human-readable, masked by default, filterable) ---
 router.get('/call-logs', async (req, res, next) => {
   try {
-    const rows = await db.query(
-      `SELECT id, ticket_id, phone, direction, kipps_call_id, outcome, created_at
-       FROM call_logs
-       ORDER BY created_at DESC
-       LIMIT 100`
-    );
-    return res.json({ call_logs: rows });
+    const { showFullPhone, rows } = await queryCallLogs(req.query, 200);
+    return res.json({
+      call_logs: rows,
+      show_phones: showFullPhone,
+      purposes: CALL_PURPOSES.map((p) => ({ value: p, label: PURPOSE_LABELS[p] || p })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/call-logs/export', async (req, res, next) => {
+  try {
+    const { rows } = await queryCallLogs(req.query, 1000);
+    const headers = [
+      'Time', 'Purpose', 'Direction', 'Recipient Role', 'Recipient Name',
+      'Phone', 'Ticket ID', 'Category', 'Location', 'Resident',
+      'Complaint', 'Message Text', 'Result', 'Trigger', 'Call ID',
+    ];
+    const dataRows = rows.map((c) => [
+      c.created_at ? new Date(c.created_at).toISOString() : '',
+      c.purpose_label || c.purpose || '',
+      c.direction || '',
+      c.recipient_role || '',
+      c.recipient_name || '',
+      c.phone || '',
+      c.ticket_id ? `#${c.ticket_id}` : '',
+      c.category || '',
+      c.location || '',
+      c.resident_name || '',
+      c.complaint_snapshot || '',
+      c.message_text || '',
+      c.outcome_label || c.outcome || '',
+      c.trigger || '',
+      c.kipps_call_id || '',
+    ]);
+    const csv = toCsv(headers, dataRows);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="fixmate-call-logs.csv"');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(csv);
   } catch (err) {
     return next(err);
   }
@@ -459,6 +662,7 @@ router.get('/tickets/:id', async (req, res, next) => {
     );
     if (!rows.length) throw new AppError(404, 'Ticket not found');
 
+    const showFullPhone = isShowPhones(req.query.show_phones);
     const events = await db.query(
       `SELECT id, event_type, note, created_at
        FROM ticket_events
@@ -466,15 +670,54 @@ router.get('/tickets/:id', async (req, res, next) => {
        ORDER BY id ASC`,
       [id]
     );
-    const callLogs = await db.query(
-      `SELECT id, phone, direction, kipps_call_id, outcome, created_at
-       FROM call_logs
-       WHERE ticket_id = ?
-       ORDER BY id ASC`,
-      [id]
+    const rawCallLogs = await db.query(
+      `SELECT cl.id, cl.ticket_id, cl.phone, cl.direction, cl.kipps_call_id, cl.outcome,
+              cl.purpose, cl.recipient_role, cl.recipient_name, cl.recipient_id,
+              cl.resident_id, cl.message_text, cl.category, cl.location,
+              cl.complaint_snapshot, cl.\`trigger\`, cl.created_at,
+              COALESCE(r.name, ?) AS resident_name
+       FROM call_logs cl
+       LEFT JOIN residents r ON r.id = cl.resident_id
+       WHERE cl.ticket_id = ?
+       ORDER BY cl.id ASC`,
+      [rows[0].resident_name || null, id]
     );
+    const callLogs = rawCallLogs.map((c) => formatCallLogRow(c, { showFullPhone }));
 
-    return res.json({ ticket: rows[0], events, call_logs: callLogs });
+    // Unified chronological "Activity" view combining ticket events and calls
+    const activity = [
+      ...events.map((ev) => ({
+        kind: 'event',
+        id: ev.id,
+        created_at: ev.created_at,
+        title: String(ev.event_type || '').replace(/_/g, ' '),
+        event_type: ev.event_type,
+        detail: ev.note || '',
+      })),
+      ...callLogs.map((c) => ({
+        kind: 'call',
+        id: c.id,
+        created_at: c.created_at,
+        title: c.purpose_label || `${c.direction} call`,
+        purpose: c.purpose,
+        direction: c.direction,
+        recipient_role: c.recipient_role,
+        recipient_name: c.recipient_name,
+        phone: c.phone,
+        outcome_label: c.outcome_label,
+        outcome_tone: c.outcome_tone,
+        message_text: c.message_text,
+        trigger: c.trigger,
+      })),
+    ].sort((a, b) => {
+      const ta = new Date(a.created_at).getTime();
+      const tb = new Date(b.created_at).getTime();
+      if (ta !== tb) return ta - tb;
+      if (a.kind !== b.kind) return a.kind === 'event' ? -1 : 1;
+      return a.id - b.id;
+    });
+
+    return res.json({ ticket: rows[0], events, call_logs: callLogs, activity });
   } catch (err) {
     return next(err);
   }

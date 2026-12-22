@@ -143,9 +143,21 @@ CREATE TABLE IF NOT EXISTS call_logs (
   direction ENUM('inbound', 'outbound') NOT NULL,
   kipps_call_id VARCHAR(120) NULL,
   outcome VARCHAR(80) NULL,
+  purpose VARCHAR(60) NULL,
+  recipient_role VARCHAR(30) NULL,
+  recipient_name VARCHAR(120) NULL,
+  recipient_id INT NULL,
+  resident_id INT NULL,
+  message_text VARCHAR(1000) NULL,
+  category VARCHAR(40) NULL,
+  location VARCHAR(120) NULL,
+  complaint_snapshot VARCHAR(300) NULL,
+  `trigger` VARCHAR(30) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_call_logs_ticket (ticket_id),
   KEY idx_call_logs_phone (phone),
+  KEY idx_call_logs_purpose (purpose),
+  KEY idx_call_logs_created (created_at),
   CONSTRAINT fk_call_logs_ticket FOREIGN KEY (ticket_id) REFERENCES tickets(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

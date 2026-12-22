@@ -8,30 +8,49 @@
 
 const defaultKipps = require('../kipps');
 const defaultDb = require('../../db');
+const { insertCallLog } = require('../../utils/callLogs');
 
 function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
   const name = 'voice';
 
-  async function logCall(ticketId, phone, direction, callId, outcome) {
-    if (!db || typeof db.query !== 'function') return;
-    try {
-      await db.query(
-        'INSERT INTO call_logs (ticket_id, phone, direction, kipps_call_id, outcome) VALUES (?, ?, ?, ?, ?)',
-        [ticketId || null, phone, direction, callId || null, outcome || 'unknown']
-      );
-    } catch {
-      // Never break ticket flow if call_logs insert fails
-    }
-  }
-
-  async function sendNotification({ phone, recipientName = '', message, context = {}, ticketId = null }) {
+  async function sendNotification({
+    phone,
+    recipientName = '',
+    recipientRole = 'other',
+    recipientId = null,
+    residentId = null,
+    purpose = 'other',
+    category = null,
+    location = null,
+    complaintSnapshot = null,
+    trigger = 'system',
+    message,
+    context = {},
+    ticketId = null,
+  }) {
     const res = await kipps.triggerOutboundCall({
       phone,
       name: recipientName,
       message,
       context: { ...context, channel: name },
     });
-    await logCall(ticketId, phone, 'outbound', res.callId, res.outcome);
+    await insertCallLog(db, {
+      ticketId,
+      phone,
+      direction: 'outbound',
+      callId: res.callId,
+      outcome: res.outcome,
+      purpose,
+      recipientRole,
+      recipientName,
+      recipientId,
+      residentId,
+      messageText: message,
+      category,
+      location,
+      complaintSnapshot,
+      trigger,
+    });
     return {
       ok: Boolean(res.ok),
       mocked: Boolean(res.mocked),
@@ -41,12 +60,20 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     };
   }
 
-  async function notifyTechnicianAssigned({ ticket, technician, resident }) {
+  async function notifyTechnicianAssigned({ ticket, technician, resident, trigger = 'agent' }) {
     const availText = ticket.availability ? ` Resident availability: ${ticket.availability}.` : '';
     const message = `Ticket ${ticket.id} (${ticket.priority}): ${ticket.location}, ${ticket.description}.${availText} Aap kab aa sakte hain?`;
     return sendNotification({
       phone: technician.phone,
       recipientName: technician.name,
+      recipientRole: 'technician',
+      recipientId: technician.id || ticket.assigned_to || null,
+      residentId: ticket.resident_id || resident?.id || null,
+      purpose: 'technician_assignment',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
       message,
       ticketId: ticket.id,
       context: {
@@ -61,13 +88,21 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
-  async function notifyResidentScheduled({ ticket, resident, technician, scheduledLabel }) {
+  async function notifyResidentScheduled({ ticket, resident, technician, scheduledLabel, trigger = 'agent' }) {
     const day = scheduledLabel?.day || '';
     const time = scheduledLabel?.time || '';
     const message = `Ticket ${ticket.id}: ${technician.name} ${day} ${time} baje aapke room par aayenge, kripya room par rahiye.`;
     return sendNotification({
       phone: resident.phone,
       recipientName: resident.name,
+      recipientRole: 'resident',
+      recipientId: ticket.resident_id || resident?.id || null,
+      residentId: ticket.resident_id || resident?.id || null,
+      purpose: 'resident_schedule_notice',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
       message,
       ticketId: ticket.id,
       context: {
@@ -79,12 +114,20 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
-  async function sendScheduledReminder({ ticket, technician, scheduledLabel }) {
+  async function sendScheduledReminder({ ticket, technician, scheduledLabel, trigger = 'scheduler' }) {
     const when = scheduledLabel?.full || 'jald';
     const message = `Reminder: Ticket ${ticket.id} at ${ticket.location} (${ticket.category}) ${when} scheduled hai. Kripya samay par pahunchein.`;
     return sendNotification({
       phone: technician.phone,
       recipientName: technician.name,
+      recipientRole: 'technician',
+      recipientId: technician.id || ticket.assigned_to || null,
+      residentId: ticket.resident_id || null,
+      purpose: 'technician_reminder',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
       message,
       ticketId: ticket.id,
       context: {
@@ -95,38 +138,69 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
-  async function sendReminder({ ticket, technician }) {
+  async function sendReminder({ ticket, technician, purpose = 'technician_reminder', trigger = 'scheduler' }) {
     const message = `Reminder: Ticket ${ticket.id} at ${ticket.location} (${ticket.category}) is overdue. Please update status.`;
     return sendNotification({
       phone: technician.phone,
       recipientName: technician.name,
+      recipientRole: 'technician',
+      recipientId: technician.id || ticket.assigned_to || null,
+      residentId: ticket.resident_id || null,
+      purpose,
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
       message,
       ticketId: ticket.id,
-      context: { event: 'ticket_reminder', ticket_id: ticket.id },
+      context: { event: purpose === 'technician_voice_fallback' ? 'voice_fallback' : 'ticket_reminder', ticket_id: ticket.id },
     });
   }
 
-  async function notifyEscalation({ ticket, adminPhone, adminLabel = 'Chief Warden', summary }) {
-    const message = `Escalation alert for ${adminLabel}: Ticket ${ticket.id} (${ticket.priority}) at ${ticket.location}. ${summary || ''}`;
+  async function notifyEscalation({
+    ticket,
+    adminPhone,
+    adminLabel = 'Chief Warden',
+    summary,
+    purpose = 'chief_warden_escalation',
+    trigger = 'scheduler',
+  }) {
+    const ticketId = ticket?.id > 0 ? ticket.id : null;
+    const message = ticketId
+      ? `Escalation alert for ${adminLabel}: Ticket ${ticket.id} (${ticket.priority}) at ${ticket.location}. ${summary || ''}`
+      : `Escalation alert for ${adminLabel}: ${summary || 'Caller requested assistance.'}`;
     return sendNotification({
       phone: adminPhone,
       recipientName: adminLabel,
+      recipientRole: 'admin',
+      residentId: ticket?.resident_id || null,
+      purpose,
+      category: ticket?.category || null,
+      location: ticket?.location || null,
+      complaintSnapshot: ticket?.description || summary || null,
+      trigger,
       message,
-      ticketId: ticket.id,
+      ticketId,
       context: {
-        event: 'ticket_escalated',
-        ticket_id: ticket.id,
-        priority: ticket.priority,
-        zone: ticket.zone,
+        event: purpose === 'safety_alert' ? 'safety_alert' : 'ticket_escalated',
+        ticket_id: ticketId,
+        priority: ticket?.priority || 'urgent',
+        zone: ticket?.zone || '',
       },
     });
   }
 
-  async function notifyRepeatFault({ zone, category, count, windowDays = 30, adminPhone, adminLabel = 'Chief Warden' }) {
+  async function notifyRepeatFault({ zone, category, count, windowDays = 30, adminPhone, adminLabel = 'Chief Warden', trigger = 'scheduler' }) {
     const message = `Repeat fault: ${count} ${category} tickets in ${zone} within ${windowDays} days.`;
     return sendNotification({
       phone: adminPhone,
       recipientName: adminLabel,
+      recipientRole: 'admin',
+      purpose: 'repeat_fault_alert',
+      category,
+      location: zone,
+      complaintSnapshot: message,
+      trigger,
       message,
       ticketId: null,
       context: {
@@ -139,22 +213,38 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
-  async function askResidentConfirmation({ ticket, resident }) {
+  async function askResidentConfirmation({ ticket, resident, trigger = 'agent' }) {
     const message = `Namaste ${resident.name}. Ticket ${ticket.id} (${ticket.category}) resolved mark hua hai. Kya kaam theek hua? Haan ya nahi boliye.`;
     return sendNotification({
       phone: resident.phone,
       recipientName: resident.name,
+      recipientRole: 'resident',
+      recipientId: ticket.resident_id || resident?.id || null,
+      residentId: ticket.resident_id || resident?.id || null,
+      purpose: 'resident_resolution_check',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
       message,
       ticketId: ticket.id,
       context: { event: 'resident_confirm', ticket_id: ticket.id },
     });
   }
 
-  async function askResidentRating({ ticket, resident }) {
+  async function askResidentRating({ ticket, resident, trigger = 'scheduler' }) {
     const message = `Ticket ${ticket.id} band ho gaya hai. Kripya service ko 1 se 5 tak rating dijiye.`;
     return sendNotification({
       phone: resident.phone,
       recipientName: resident.name,
+      recipientRole: 'resident',
+      recipientId: ticket.resident_id || resident?.id || null,
+      residentId: ticket.resident_id || resident?.id || null,
+      purpose: 'resident_rating_request',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
       message,
       ticketId: ticket.id,
       context: { event: 'resident_rating', ticket_id: ticket.id },

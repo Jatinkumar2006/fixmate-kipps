@@ -148,7 +148,27 @@ function createMockDb() {
         return { insertId: state.auditLog.length };
       }
       if (s.startsWith('INSERT INTO call_logs')) {
-        state.callLogs.push({ phone: params[0], direction: params[1], kipps_call_id: params[2], outcome: params[3] });
+        if (params.length >= 15) {
+          state.callLogs.push({
+            ticket_id: params[0],
+            phone: params[1],
+            direction: params[2],
+            kipps_call_id: params[3],
+            outcome: params[4],
+            purpose: params[5],
+            recipient_role: params[6],
+            recipient_name: params[7],
+            recipient_id: params[8],
+            resident_id: params[9],
+            message_text: params[10],
+            category: params[11],
+            location: params[12],
+            complaint_snapshot: params[13],
+            trigger: params[14],
+          });
+        } else {
+          state.callLogs.push({ phone: params[0], direction: params[1], kipps_call_id: params[2], outcome: params[3] });
+        }
         return { insertId: state.callLogs.length };
       }
       throw new Error(`Unhandled mock SQL: ${s}`);
@@ -323,6 +343,10 @@ test('approve upserts Kipps Contact with stage single_select + mirrored stage:re
   assert.equal(approved.confirmation_call.mocked, true);
   assert.equal(db.state.callLogs.length, 1);
   assert.equal(db.state.callLogs[0].outcome, 'mock_logged');
+  assert.equal(db.state.callLogs[0].purpose, 'registration_confirmation');
+  assert.equal(db.state.callLogs[0].recipient_role, 'resident');
+  assert.equal(db.state.callLogs[0].trigger, 'admin');
+  assert.match(db.state.callLogs[0].message_text, /FixMate active ho gaya/);
   assert.equal(http.calls.some((c) => c.url.includes('/campaign/webhook/')), false);
 });
 
@@ -477,6 +501,11 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
         if (sql.includes('tickets ADD COLUMN availability')) existingCols.add('tickets.availability');
         if (sql.includes('tickets ADD COLUMN scheduled_for')) existingCols.add('tickets.scheduled_for');
         if (sql.includes('tickets ADD COLUMN scheduled_reminder_sent_at')) existingCols.add('tickets.scheduled_reminder_sent_at');
+        for (const col of ['purpose', 'recipient_role', 'recipient_name', 'recipient_id', 'resident_id', 'message_text', 'category', 'location', 'complaint_snapshot', 'trigger']) {
+          if (sql.includes(`call_logs ADD COLUMN ${col} `) || sql.includes(`call_logs ADD COLUMN \`${col}\``)) {
+            existingCols.add(`call_logs.${col}`);
+          }
+        }
         return {};
       }
       return [];
@@ -489,9 +518,19 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
     'tickets.availability',
     'tickets.scheduled_for',
     'tickets.scheduled_reminder_sent_at',
+    'call_logs.purpose',
+    'call_logs.recipient_role',
+    'call_logs.recipient_name',
+    'call_logs.recipient_id',
+    'call_logs.resident_id',
+    'call_logs.message_text',
+    'call_logs.category',
+    'call_logs.location',
+    'call_logs.complaint_snapshot',
+    'call_logs.trigger',
     'tickets.status:scheduled',
   ]);
-  assert.equal(alters.length, 5);
+  assert.equal(alters.length, 15);
 
   // Switch COLUMN_TYPE mock to include 'scheduled' on re-run
   fakeDb.query = async (sql, params = []) => {
@@ -501,11 +540,11 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
     if (sql.includes('information_schema.COLUMNS')) {
       return existingCols.has(`${params[0]}.${params[1]}`) ? [{ ok: 1 }] : [];
     }
-    alters.push(sql);
-    return {};
+    if (sql.startsWith('ALTER TABLE')) alters.push(sql);
+    return [];
   };
 
   const r2 = await runSafeMigrations({ db: fakeDb });
   assert.deepEqual(r2.added, []);
-  assert.equal(alters.length, 5);
+  assert.equal(alters.length, 15);
 });
