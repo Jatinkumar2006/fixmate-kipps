@@ -1,11 +1,33 @@
 const express = require('express');
 const db = require('../db');
+const { config } = require('../config');
 const regService = require('../services/registration');
-const { registerLimiter } = require('../middleware/rateLimit');
+const { registerLimiter, rosterLookupLimiter } = require('../middleware/rateLimit');
 const { getPropertyFieldLabels } = require('../utils/rules');
 const { AppError } = require('../middleware/errors');
 
 const router = express.Router();
+
+/**
+ * Mask a student's full name for unauthenticated ID verification:
+ * "Aarav Sharma" -> "Aarav S.", "Harshvardhan" -> "Harshvardhan".
+ */
+function maskDisplayName(fullName) {
+  const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
+
+/**
+ * GET /api/config/public
+ * Non-secret public UI configuration (e.g. optional hostel voice number).
+ */
+router.get('/config/public', (req, res) => {
+  return res.json({
+    public_voice_number: config.publicVoiceNumber || null,
+  });
+});
 
 /**
  * GET /api/properties
@@ -28,10 +50,12 @@ router.get('/properties', async (req, res, next) => {
 
 /**
  * POST /api/roster/lookup
- * Pre-fill resident details when identifier matches the official roster.
- * Never exposes any phone numbers.
+ * Privacy-safe unauthenticated ID verification:
+ * Confirms only whether the identifier exists in the roster and returns a masked name
+ * (first name + surname initial). NEVER exposes email, phone, room, block, or full name.
+ * Rate-limited per IP.
  */
-router.post('/roster/lookup', registerLimiter, async (req, res, next) => {
+router.post('/roster/lookup', rosterLookupLimiter, async (req, res, next) => {
   try {
     const propertyId = Number(req.body?.property_id);
     const identifier = req.body?.identifier;
@@ -40,19 +64,12 @@ router.post('/roster/lookup', registerLimiter, async (req, res, next) => {
     }
     const entry = await regService.lookupRoster(propertyId, identifier);
     if (!entry) {
-      return res.json({ match: false, entry: null });
+      return res.json({ match: false, identifier: identifier.trim().toUpperCase(), masked_name: null });
     }
     return res.json({
       match: true,
-      entry: {
-        identifier: entry.identifier,
-        name: entry.name,
-        email: entry.email || null,
-        block_or_building: entry.block_or_building,
-        room_or_flat: entry.room_or_flat,
-        zone: entry.zone,
-        department_or_year: entry.department_or_year,
-      },
+      identifier: entry.identifier,
+      masked_name: maskDisplayName(entry.name),
     });
   } catch (err) {
     return next(err);
@@ -73,3 +90,4 @@ router.post('/register', registerLimiter, async (req, res, next) => {
 });
 
 module.exports = router;
+module.exports.maskDisplayName = maskDisplayName;

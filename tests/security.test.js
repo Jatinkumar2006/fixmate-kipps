@@ -81,11 +81,13 @@ test('app protects /api/admin/* and serves /register & /admin with helmet header
     assert.equal(regPage.status, 200);
     assert.ok(regPage.headers['content-security-policy']);
     assert.ok(regPage.headers['x-content-type-options'] === 'nosniff');
-    assert.match(regPage.body, /Register for FixMate/);
+    assert.match(regPage.body, /Register your number/);
+    assert.doesNotMatch(regPage.body, /fonts\.googleapis|fonts\.gstatic|https?:\/\//i);
 
     const adminPage = await makeRequest(server, 'GET', '/admin');
     assert.equal(adminPage.status, 200);
-    assert.match(adminPage.body, /Chief Warden Login/);
+    assert.match(adminPage.body, /Chief Warden login/);
+    assert.doesNotMatch(adminPage.body, /fonts\.googleapis|fonts\.gstatic|https?:\/\//i);
 
     // Input validation sweep on agent routes
     const authHeaders = { 'x-api-key': 'secret-test-agent-key' };
@@ -151,6 +153,123 @@ test('selfRegisterLimiter caps requests at 5 per phone per hour', async () => {
     // Different phone still allowed
     const other = await makeRequest(server, 'POST', '/test-reg', {}, { phone: '+919829400002' });
     assert.equal(other.status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test('maskDisplayName hides full surname for unauthenticated lookup', () => {
+  const { maskDisplayName } = require('../src/routes/register');
+  assert.equal(maskDisplayName('Aarav Sharma'), 'Aarav S.');
+  assert.equal(maskDisplayName('Mohit Kumar Gaur'), 'Mohit G.');
+  assert.equal(maskDisplayName('Harshvardhan'), 'Harshvardhan');
+  assert.equal(maskDisplayName('  '), '');
+});
+
+test('GET /api/config/public exposes only optional PUBLIC_VOICE_NUMBER', async () => {
+  const { config } = require('../src/config');
+  const prev = config.publicVoiceNumber;
+  const app = createApp();
+  const server = app.listen(0);
+  try {
+    config.publicVoiceNumber = '';
+    const rUnset = await makeRequest(server, 'GET', '/api/config/public');
+    assert.equal(rUnset.status, 200);
+    assert.deepEqual(JSON.parse(rUnset.body), { public_voice_number: null });
+
+    config.publicVoiceNumber = '+910000000000';
+    const rSet = await makeRequest(server, 'GET', '/api/config/public');
+    assert.equal(rSet.status, 200);
+    assert.deepEqual(JSON.parse(rSet.body), { public_voice_number: '+910000000000' });
+  } finally {
+    config.publicVoiceNumber = prev;
+    server.close();
+  }
+});
+
+test('POST /api/roster/lookup returns masked name only with no email, phone, or room details', async () => {
+  const regService = require('../src/services/registration');
+  const origLookup = regService.lookupRoster;
+  regService.lookupRoster = async (propertyId, identifier) => {
+    if (identifier.trim().toUpperCase() === 'MBM2024CS001') {
+      return {
+        id: 1,
+        property_id: propertyId,
+        identifier: 'MBM2024CS001',
+        name: 'Aarav Sharma',
+        email: 'aarav.secret@example.com',
+        phone: '+919829099999',
+        block_or_building: 'Block A',
+        room_or_flat: '214',
+        zone: 'Block A - Floor 2',
+        department_or_year: 'CSE - 2nd Year',
+      };
+    }
+    return null;
+  };
+
+  const app = createApp();
+  const server = app.listen(0);
+  try {
+    const matched = await makeRequest(server, 'POST', '/api/roster/lookup', {}, {
+      property_id: 1,
+      identifier: 'mbm2024cs001',
+    });
+    assert.equal(matched.status, 200);
+    const parsed = JSON.parse(matched.body);
+    assert.deepEqual(Object.keys(parsed).sort(), ['identifier', 'masked_name', 'match']);
+    assert.deepEqual(parsed, {
+      match: true,
+      identifier: 'MBM2024CS001',
+      masked_name: 'Aarav S.',
+    });
+    // Ensure zero leakage of sensitive/full fields
+    assert.equal(matched.body.includes('aarav.secret@example.com'), false);
+    assert.equal(matched.body.includes('9829099999'), false);
+    assert.equal(matched.body.includes('Sharma'), false);
+    assert.equal(matched.body.includes('214'), false);
+    assert.equal(matched.body.includes('Block A'), false);
+    assert.equal(matched.body.includes('email'), false);
+    assert.equal(matched.body.includes('phone'), false);
+
+    const unmatched = await makeRequest(server, 'POST', '/api/roster/lookup', {}, {
+      property_id: 1,
+      identifier: 'NOPE999',
+    });
+    assert.equal(unmatched.status, 200);
+    assert.deepEqual(JSON.parse(unmatched.body), {
+      match: false,
+      identifier: 'NOPE999',
+      masked_name: null,
+    });
+
+    const badReq = await makeRequest(server, 'POST', '/api/roster/lookup', {}, {
+      property_id: 'abc',
+      identifier: '',
+    });
+    assert.equal(badReq.status, 400);
+  } finally {
+    regService.lookupRoster = origLookup;
+    server.close();
+  }
+});
+
+test('rosterLookupLimiter caps unauthenticated ID checks per IP', async () => {
+  const express = require('express');
+  const { createRosterLookupLimiter } = require('../src/middleware/rateLimit');
+  const app = express();
+  app.use(express.json());
+  app.post('/test-lookup', createRosterLookupLimiter({ max: 3, windowMs: 60 * 1000 }), (req, res) => {
+    res.json({ ok: true });
+  });
+  const server = app.listen(0);
+  try {
+    for (let i = 0; i < 3; i++) {
+      const r = await makeRequest(server, 'POST', '/test-lookup', {}, { property_id: 1, identifier: 'ID' + i });
+      assert.equal(r.status, 200);
+    }
+    const blocked = await makeRequest(server, 'POST', '/test-lookup', {}, { property_id: 1, identifier: 'ID3' });
+    assert.equal(blocked.status, 429);
   } finally {
     server.close();
   }

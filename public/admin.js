@@ -18,7 +18,7 @@
 
   const escalatedList = document.getElementById('escalated-list');
   const repeatList = document.getElementById('repeat-list');
-  const ticketsTbody = document.getElementById('tickets-tbody');
+  const ticketsSlips = document.getElementById('tickets-slips');
   const residentsTbody = document.getElementById('residents-tbody');
   const staffTbody = document.getElementById('staff-tbody');
   const auditTbody = document.getElementById('audit-tbody');
@@ -46,31 +46,42 @@
     el.textContent = '';
   }
 
-  function makeBadge(text, cls) {
+  function makePill(text, cls = '') {
     const span = document.createElement('span');
-    span.className = `badge ${cls}`;
+    span.className = cls ? `pill ${cls}` : 'pill';
     span.textContent = text;
     return span;
   }
 
-  function makeCell(textOrNode) {
+  function makeCell(textOrNode, cls = '') {
     const td = document.createElement('td');
+    if (cls) td.className = cls;
     if (textOrNode instanceof Node) td.appendChild(textOrNode);
     else td.textContent = textOrNode === null || textOrNode === undefined ? '' : String(textOrNode);
     return td;
   }
 
-  function statusBadgeClass(status) {
-    if (status === 'escalated') return 'badge-red';
-    if (status === 'reopened' || status === 'open') return 'badge-orange';
-    if (status === 'resolved' || status === 'closed') return 'badge-green';
-    return 'badge-blue';
+  function statusPillClass(status) {
+    if (status === 'escalated') return 'pill-bad';
+    if (status === 'reopened' || status === 'open') return 'pill-warn';
+    if (status === 'resolved' || status === 'closed') return 'pill-ok';
+    return 'pill-role';
   }
 
-  function priorityBadgeClass(priority) {
-    if (priority === 'safety') return 'badge-red';
-    if (priority === 'urgent') return 'badge-orange';
-    return 'badge-gray';
+  function priorityPillClass(priority) {
+    if (priority === 'safety') return 'pill-bad';
+    if (priority === 'urgent') return 'pill-warn';
+    return '';
+  }
+
+  function extractShortRoom(location) {
+    const s = String(location || '').trim();
+    const m = /room\s*([a-z0-9-]+)/i.exec(s);
+    if (m) return m[1];
+    const flatMatch = /flat\s*([a-z0-9-]+)/i.exec(s);
+    if (flatMatch) return flatMatch[1];
+    const parts = s.split(',').map((p) => p.trim()).filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1].slice(0, 8) : '-';
   }
 
   async function api(url, opts = {}) {
@@ -89,7 +100,9 @@
 
   function switchTab(target) {
     document.querySelectorAll('.tab-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.tab === target);
+      const isActive = b.dataset.tab === target;
+      b.classList.toggle('active', isActive);
+      b.setAttribute('aria-current', isActive ? 'true' : 'false');
     });
     ['overview', 'residents', 'roster', 'staff', 'audit'].forEach((t) => {
       document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== target);
@@ -133,13 +146,15 @@
         ['Resident', `${t.resident_name} (${t.resident_phone})`],
         ['Technician', t.technician_name ? `${t.technician_name} (${t.technician_category})` : 'Unassigned'],
         ['Description', t.description],
-        ['Due', t.due_at ? new Date(t.due_at).toLocaleString() : '-'],
+        ...(t.availability ? [['Resident availability', t.availability]] : []),
+        ...(t.scheduled_for ? [['Scheduled visit', new Date(t.scheduled_for).toLocaleString()]] : []),
+        ['Slot deadline (due)', t.due_at ? new Date(t.due_at).toLocaleString() : '-'],
         ['Reopens', String(t.reopen_count || 0)],
         ['Rating', t.rating ? `${t.rating}/5` : '-'],
       ];
       for (const [k, v] of rows) {
         const p = document.createElement('p');
-        p.style.margin = '4px 0';
+        p.className = 'meta-line';
         const strong = document.createElement('strong');
         strong.textContent = `${k}: `;
         p.appendChild(strong);
@@ -156,17 +171,15 @@
         for (const ev of data.events) {
           const li = document.createElement('li');
           const top = document.createElement('div');
-          top.appendChild(makeBadge(ev.event_type, 'badge-blue'));
-          const time = document.createElement('small');
-          time.style.color = '#5a6782';
-          time.style.marginLeft = '8px';
+          top.appendChild(makePill(ev.event_type, 'pill-role'));
+          const time = document.createElement('span');
+          time.className = 'timeline-time';
           time.textContent = new Date(ev.created_at).toLocaleString();
           top.appendChild(time);
           li.appendChild(top);
           if (ev.note) {
             const note = document.createElement('div');
-            note.style.marginTop = '3px';
-            note.style.fontSize = '0.88rem';
+            note.className = 'timeline-note';
             note.textContent = ev.note;
             li.appendChild(note);
           }
@@ -177,15 +190,12 @@
       tmCalls.textContent = '';
       if (!(data.call_logs || []).length) {
         const p = document.createElement('p');
-        p.style.color = '#5a6782';
-        p.style.margin = '4px 0';
         p.textContent = 'No call logs for this ticket.';
         tmCalls.appendChild(p);
       } else {
         for (const c of data.call_logs) {
           const p = document.createElement('p');
-          p.style.margin = '4px 0';
-          p.style.fontSize = '0.86rem';
+          p.className = 'meta-line';
           p.textContent = `${new Date(c.created_at).toLocaleString()} • ${c.direction} • ${c.phone} • ${c.outcome || '-'}`;
           tmCalls.appendChild(p);
         }
@@ -210,16 +220,12 @@
     const esc = data.escalated_tickets || [];
     if (!esc.length) {
       const p = document.createElement('p');
-      p.style.color = '#5a6782';
-      p.style.margin = '0';
       p.textContent = 'No escalated tickets right now.';
       escalatedList.appendChild(p);
     } else {
       for (const t of esc) {
         const div = document.createElement('div');
-        div.className = 'alert alert-error';
-        div.style.cursor = 'pointer';
-        div.style.marginBottom = '8px';
+        div.className = 'alert alert-error alert-item';
         const title = document.createElement('strong');
         title.textContent = `#${t.id} (${t.priority}) — ${t.location}`;
         div.appendChild(title);
@@ -236,15 +242,12 @@
     const reps = data.repeat_faults || [];
     if (!reps.length) {
       const p = document.createElement('p');
-      p.style.color = '#5a6782';
-      p.style.margin = '0';
       p.textContent = 'No repeat-fault zones detected.';
       repeatList.appendChild(p);
     } else {
       for (const r of reps) {
         const div = document.createElement('div');
         div.className = 'alert alert-warn';
-        div.style.marginBottom = '8px';
         const title = document.createElement('strong');
         title.textContent = `${r.zone} — ${r.category}`;
         div.appendChild(title);
@@ -269,50 +272,80 @@
     if (q) params.set('search', q);
 
     const { tickets } = await api(`/api/admin/tickets?${params.toString()}`);
-    ticketsTbody.textContent = '';
+    ticketsSlips.textContent = '';
+
     if (!tickets.length) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 8;
-      td.style.color = '#5a6782';
-      td.textContent = 'No tickets found.';
-      tr.appendChild(td);
-      ticketsTbody.appendChild(tr);
+      const p = document.createElement('p');
+      p.textContent = 'No tickets found.';
+      ticketsSlips.appendChild(p);
       return;
     }
 
     const nowMs = Date.now();
     for (const t of tickets) {
-      const tr = document.createElement('tr');
-      tr.className = 'clickable-row';
-      tr.appendChild(makeCell(`#${t.id}`));
-      tr.appendChild(makeCell(makeBadge(t.status, statusBadgeClass(t.status))));
-      tr.appendChild(makeCell(makeBadge(t.priority, priorityBadgeClass(t.priority))));
-      tr.appendChild(makeCell(t.category));
-      tr.appendChild(makeCell(t.location));
-      tr.appendChild(makeCell(t.technician_name || 'Unassigned'));
+      const article = document.createElement('article');
+      article.className = 'slip';
 
-      const dueTd = document.createElement('td');
-      const dueDate = t.due_at ? new Date(t.due_at) : null;
-      const isLate = dueDate && dueDate.getTime() < nowMs && !['resolved', 'closed'].includes(t.status);
-      dueTd.textContent = dueDate ? dueDate.toLocaleString() : '-';
-      if (isLate) {
-        dueTd.appendChild(document.createElement('br'));
-        dueTd.appendChild(makeBadge('Late', 'badge-red'));
+      // Saffron stub
+      const stub = document.createElement('div');
+      stub.className = 'stub';
+      stub.appendChild(document.createTextNode('Room'));
+      const roomStrong = document.createElement('strong');
+      roomStrong.textContent = extractShortRoom(t.location);
+      stub.appendChild(roomStrong);
+      stub.appendChild(document.createTextNode(`#${t.id}`));
+      article.appendChild(stub);
+
+      // Ticket body
+      const body = document.createElement('div');
+      body.className = 'slip-body';
+
+      const h3 = document.createElement('h3');
+      h3.textContent = t.description || `${t.category} complaint`;
+      body.appendChild(h3);
+
+      const meta = document.createElement('div');
+      meta.className = 'slip-meta';
+      meta.appendChild(makePill(t.status, statusPillClass(t.status)));
+      meta.appendChild(makePill(t.priority, priorityPillClass(t.priority)));
+      meta.appendChild(makePill(t.category));
+      body.appendChild(meta);
+
+      const info = document.createElement('p');
+      info.appendChild(document.createTextNode(`${t.location} • Tech: ${t.technician_name || 'Unassigned'}`));
+      if (t.scheduled_for) {
+        info.appendChild(document.createElement('br'));
+        info.appendChild(document.createTextNode(`Scheduled: ${new Date(t.scheduled_for).toLocaleString()}`));
       }
-      tr.appendChild(dueTd);
+      body.appendChild(info);
+
+      const targetDate = t.scheduled_for ? new Date(t.scheduled_for) : (t.due_at ? new Date(t.due_at) : null);
+      const isLate = targetDate && targetDate.getTime() < nowMs && !['resolved', 'closed'].includes(t.status);
+      if (t.status === 'escalated' || isLate) {
+        const statusLine = document.createElement('div');
+        statusLine.className = 'late mb-sm';
+        statusLine.textContent = `${t.status === 'escalated' ? 'Escalated' : 'Late'}, due ${targetDate ? targetDate.toLocaleString() : '-'}`;
+        body.appendChild(statusLine);
+      } else if (t.status === 'closed' || t.status === 'resolved') {
+        const okLine = document.createElement('div');
+        okLine.className = 'ok mb-sm';
+        okLine.textContent = t.rating ? `${t.status}, rated ${t.rating}/5` : t.status;
+        body.appendChild(okLine);
+      }
 
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'btn btn-secondary btn-sm';
-      btn.textContent = 'Timeline';
+      btn.className = 'btn-sm';
+      btn.textContent = 'View timeline';
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         openTicketModal(t.id);
       });
-      tr.appendChild(makeCell(btn));
-      tr.addEventListener('click', () => openTicketModal(t.id));
-      ticketsTbody.appendChild(tr);
+      body.appendChild(btn);
+
+      article.appendChild(body);
+      article.addEventListener('click', () => openTicketModal(t.id));
+      ticketsSlips.appendChild(article);
     }
   }
 
@@ -345,8 +378,8 @@
       const tr = document.createElement('tr');
       const td = document.createElement('td');
       td.colSpan = 5;
+      td.className = 'muted';
       td.textContent = 'No matching residents found.';
-      td.style.color = '#5a6782';
       tr.appendChild(td);
       residentsTbody.appendChild(tr);
       return;
@@ -361,13 +394,12 @@
       nameTd.appendChild(nameEl);
       nameTd.appendChild(document.createElement('br'));
       const phoneSpan = document.createElement('span');
-      phoneSpan.style.color = '#5a6782';
+      phoneSpan.className = 'muted';
       phoneSpan.textContent = r.phone;
       nameTd.appendChild(phoneSpan);
       if (r.email) {
-        nameTd.appendChild(document.createElement('br'));
-        const emailSpan = document.createElement('small');
-        emailSpan.style.color = '#5a6782';
+        const emailSpan = document.createElement('span');
+        emailSpan.className = 'muted small-block';
         emailSpan.textContent = r.email;
         nameTd.appendChild(emailSpan);
       }
@@ -375,43 +407,40 @@
 
       const locTd = document.createElement('td');
       locTd.textContent = `${r.identifier} • ${r.block_or_building}, ${r.room_or_flat}`;
-      locTd.appendChild(document.createElement('br'));
-      const propSmall = document.createElement('small');
-      propSmall.style.color = '#5a6782';
+      const propSmall = document.createElement('span');
+      propSmall.className = 'muted small-block';
       propSmall.textContent = `${r.property_name} (${r.zone})`;
       locTd.appendChild(propSmall);
       tr.appendChild(locTd);
 
       tr.appendChild(
         makeCell(
-          r.roster_match
-            ? makeBadge('Verified against college data', 'badge-green')
-            : makeBadge('Manual check needed', 'badge-orange')
+          r.roster_match ? 'Verified against college data' : 'Manual check needed',
+          r.roster_match ? 'ok' : 'warn'
         )
       );
 
       const statusTd = document.createElement('td');
-      const statusClass =
-        r.status === 'approved' ? 'badge-green' :
-        r.status === 'pending' ? 'badge-blue' :
-        r.status === 'rejected' ? 'badge-orange' : 'badge-red';
-      statusTd.appendChild(makeBadge(r.status, statusClass));
+      const statusCls =
+        r.status === 'approved' ? 'pill-ok' :
+        r.status === 'pending' ? 'pill-warn' :
+        r.status === 'rejected' ? 'pill-warn' : 'pill-bad';
+      statusTd.appendChild(makePill(r.status, statusCls));
       if (r.kipps_stage) {
         statusTd.appendChild(document.createTextNode(' '));
-        statusTd.appendChild(makeBadge(`Stage: ${r.kipps_stage}`, 'badge-blue'));
+        statusTd.appendChild(makePill(`Stage: ${r.kipps_stage}`, 'pill-role'));
       }
       if ((r.kipps_tags || []).length) {
         const tagWrap = document.createElement('div');
         tagWrap.className = 'tag-list';
         for (const tag of r.kipps_tags) {
-          tagWrap.appendChild(makeBadge(tag, 'badge-gray'));
+          tagWrap.appendChild(makePill(tag));
         }
         statusTd.appendChild(tagWrap);
       }
       if (r.rejection_reason) {
-        const rSmall = document.createElement('small');
-        rSmall.style.color = '#9a3412';
-        rSmall.style.display = 'block';
+        const rSmall = document.createElement('span');
+        rSmall.className = 'warn small-block';
         rSmall.textContent = r.rejection_reason;
         statusTd.appendChild(rSmall);
       }
@@ -424,7 +453,7 @@
       if (r.status !== 'approved') {
         const approveBtn = document.createElement('button');
         approveBtn.type = 'button';
-        approveBtn.className = 'btn btn-success btn-sm';
+        approveBtn.className = 'go btn-sm';
         approveBtn.textContent = 'Approve';
         approveBtn.addEventListener('click', async () => {
           try {
@@ -439,7 +468,7 @@
 
         const editBtn = document.createElement('button');
         editBtn.type = 'button';
-        editBtn.className = 'btn btn-secondary btn-sm';
+        editBtn.className = 'btn-sm';
         editBtn.textContent = 'Edit';
         editBtn.addEventListener('click', () => openEditModal(r));
         grp.appendChild(editBtn);
@@ -448,7 +477,7 @@
       if (r.status !== 'rejected') {
         const rejectBtn = document.createElement('button');
         rejectBtn.type = 'button';
-        rejectBtn.className = 'btn btn-warning btn-sm';
+        rejectBtn.className = 'btn-sm';
         rejectBtn.textContent = 'Reject';
         rejectBtn.addEventListener('click', async () => {
           const reason = window.prompt('Reason for rejection:', 'Details could not be verified');
@@ -470,7 +499,7 @@
       if (r.status !== 'blocked') {
         const blockBtn = document.createElement('button');
         blockBtn.type = 'button';
-        blockBtn.className = 'btn btn-danger btn-sm';
+        blockBtn.className = 'btn-sm btn-danger';
         blockBtn.textContent = 'Block';
         blockBtn.addEventListener('click', async () => {
           const reason = window.prompt('Reason for blocking:', 'Policy violation');
@@ -506,16 +535,17 @@
       csvProperty.appendChild(opt);
 
       const row = document.createElement('div');
-      row.className = 'filters-bar';
+      row.className = 'row mb-sm';
       const label = document.createElement('strong');
       label.textContent = `${p.name} (${p.admin_label}): `;
       const input = document.createElement('input');
       input.type = 'tel';
       input.value = p.admin_phone;
+      input.setAttribute('aria-label', `${p.admin_label} phone for ${p.name}`);
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
-      saveBtn.className = 'btn btn-secondary btn-sm';
-      saveBtn.textContent = 'Update Phone';
+      saveBtn.className = 'btn-sm';
+      saveBtn.textContent = 'Update phone';
       saveBtn.addEventListener('click', async () => {
         try {
           await api(`/api/admin/properties/${p.id}`, {
@@ -540,11 +570,11 @@
     for (const s of staff) {
       const tr = document.createElement('tr');
       tr.appendChild(makeCell(s.name));
+      tr.appendChild(makeCell(makePill(s.category, 'pill-role')));
       tr.appendChild(makeCell(s.phone));
-      tr.appendChild(makeCell(makeBadge(s.category, 'badge-blue')));
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
-      toggleBtn.className = `btn btn-sm ${s.active ? 'btn-success' : 'btn-secondary'}`;
+      toggleBtn.className = s.active ? 'go btn-sm' : 'btn-sm';
       toggleBtn.textContent = s.active ? 'Active' : 'Inactive';
       toggleBtn.addEventListener('click', async () => {
         try {
@@ -572,7 +602,7 @@
       const tr = document.createElement('tr');
       tr.appendChild(makeCell(new Date(l.created_at).toLocaleString()));
       tr.appendChild(makeCell(l.actor_name || `User #${l.actor_id || '-'}`));
-      tr.appendChild(makeCell(makeBadge(l.action, 'badge-gray')));
+      tr.appendChild(makeCell(makePill(l.action)));
       tr.appendChild(makeCell(l.target || ''));
       auditTbody.appendChild(tr);
     }
@@ -584,7 +614,7 @@
       tr.appendChild(makeCell(c.direction));
       tr.appendChild(makeCell(c.phone));
       tr.appendChild(makeCell(c.kipps_call_id || '-'));
-      tr.appendChild(makeCell(makeBadge(c.outcome || 'unknown', 'badge-blue')));
+      tr.appendChild(makeCell(makePill(c.outcome || 'unknown', 'pill-role')));
       callsTbody.appendChild(tr);
     }
   }
@@ -631,7 +661,7 @@
     showLogin();
   });
 
-  // Buttons
+  // Tickets actions
   document.getElementById('refresh-dashboard-btn').addEventListener('click', () => {
     loadAll().catch((err) => showAlert(globalAlert, 'error', err.message));
   });
@@ -646,6 +676,12 @@
   });
   document.getElementById('apply-ticket-filters-btn').addEventListener('click', () => {
     loadTickets().catch((err) => showAlert(globalAlert, 'error', err.message));
+  });
+  document.getElementById('ticket-filter-search').addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    ticketsSlips.querySelectorAll('.slip').forEach((card) => {
+      card.hidden = Boolean(q && !card.textContent.toLowerCase().includes(q));
+    });
   });
   document.getElementById('apply-filters-btn').addEventListener('click', () => {
     loadResidents().catch((err) => showAlert(globalAlert, 'error', err.message));

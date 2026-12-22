@@ -19,6 +19,7 @@ const config = {
   port: Number(process.env.PORT) || 3000,
   nodeEnv: process.env.NODE_ENV || 'development',
   publicUrl: (process.env.PUBLIC_URL || 'http://localhost:3000').replace(/\/+$/, ''),
+  publicVoiceNumber: (process.env.PUBLIC_VOICE_NUMBER || '').trim(),
   demoMode: toBool(process.env.DEMO_MODE, false),
   allowIdentifierFallback: toBool(
     process.env.ALLOW_IDENTIFIER_FALLBACK,

@@ -19,6 +19,22 @@ const registerLimiter = rateLimit({
   message: { error: 'Too many registration attempts. Please try again later.' },
 });
 
+// Strict per-IP rate limit for unauthenticated roster ID verification
+function createRosterLookupLimiter({ max = 15, windowMs = 15 * 60 * 1000 } = {}) {
+  return rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many ID verification attempts. Please try again later.' },
+  });
+}
+
+const rosterLookupLimiter = createRosterLookupLimiter({
+  max: isTest ? 1000 : 15,
+  windowMs: 15 * 60 * 1000,
+});
+
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: isTest ? 1000 : 10,
@@ -53,4 +69,12 @@ const selfRegisterLimiter = createSelfRegisterLimiter({
   windowMs: 60 * 60 * 1000,
 });
 
-module.exports = { apiLimiter, registerLimiter, loginLimiter, selfRegisterLimiter, createSelfRegisterLimiter };
+module.exports = {
+  apiLimiter,
+  registerLimiter,
+  rosterLookupLimiter,
+  createRosterLookupLimiter,
+  loginLimiter,
+  selfRegisterLimiter,
+  createSelfRegisterLimiter,
+};

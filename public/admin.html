@@ -1,240 +1,103 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FixMate — Chief Warden Dashboard</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>FixMate — Chief Warden desk</title>
   <link rel="stylesheet" href="/public/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a href="/admin" class="brand">
-        <span class="brand-mark">F</span>
-        <span>FixMate</span>
-        <span id="role-pill" class="badge badge-blue">Chief Warden</span>
-      </a>
-      <nav class="nav-links">
-        <a href="/register" class="nav-link">Resident Registration</a>
-        <a href="/admin" class="nav-link active">Dashboard</a>
-        <button type="button" id="pending-top-btn" class="btn btn-warning btn-sm hidden">
-          Pending approvals <span id="pending-top-count" class="pill-count">0</span>
-        </button>
-        <button type="button" id="logout-btn" class="btn btn-secondary btn-sm hidden">Logout</button>
-      </nav>
-    </div>
+  <header>
+    <a class="logo" href="/register">Fix<span>Mate</span></a>
+    <span id="role-pill" class="pill pill-role">Chief Warden</span>
+    <a class="nav-link" href="/register">Register</a>
+    <a class="nav-link active" href="/admin">Chief Warden desk</a>
+    <button type="button" id="pending-top-btn" class="go btn-sm hidden">
+      Pending approvals <span id="pending-top-count" class="pill-count">0</span>
+    </button>
+    <button type="button" id="theme">Change theme</button>
+    <button type="button" id="logout-btn" class="btn-sm hidden">Logout</button>
   </header>
 
-  <main class="container">
-    <!-- Login View -->
-    <section id="login-view" class="card" style="max-width: 440px; margin: 32px auto;">
-      <span class="hero-badge">Protected Console</span>
-      <h1>Chief Warden Login</h1>
-      <p class="subtitle">Sign in with your Chief Warden phone or email.</p>
+  <!-- Login View -->
+  <section id="login-view" class="login-wrap">
+    <div class="login-card">
+      <span class="pill pill-role mb-sm">Protected Console</span>
+      <h1>Chief Warden login</h1>
+      <p>Sign in with your Chief Warden phone or email.</p>
 
       <div id="login-alert" class="alert hidden" role="alert"></div>
 
       <form id="login-form">
-        <div class="field">
-          <label for="login-identifier">Phone or Email</label>
-          <input type="text" id="login-identifier" required placeholder="warden@mbmhostel.edu.in" />
-        </div>
-        <div class="field">
-          <label for="login-password">Password</label>
+        <label for="login-identifier">Phone or email
+          <input type="text" id="login-identifier" required placeholder="Email or phone" />
+        </label>
+        <label for="login-password">Password
           <input type="password" id="login-password" required placeholder="Password" />
-        </div>
-        <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+        </label>
+        <button type="submit" class="go btn-block">Sign in</button>
       </form>
-    </section>
+    </div>
+  </section>
 
-    <!-- Authenticated Dashboard -->
-    <section id="console-view" class="hidden">
+  <!-- Authenticated Warden Desk -->
+  <main class="admin hidden" id="console-view">
+    <nav aria-label="Dashboard sections">
+      <button type="button" class="tab-btn active" data-tab="overview" aria-current="true">Tickets</button>
+      <button type="button" class="tab-btn" data-tab="residents" aria-current="false">
+        Residents <span id="tab-pending-badge" class="pill-count hidden">0</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="roster" aria-current="false">Roster import</button>
+      <button type="button" class="tab-btn" data-tab="staff" aria-current="false">Technicians</button>
+      <button type="button" class="tab-btn" data-tab="audit" aria-current="false">Call and audit logs</button>
+    </nav>
+
+    <div>
+      <h1>Chief Warden desk</h1>
       <div id="global-alert" class="alert hidden" role="alert"></div>
 
-      <!-- Overview Counts -->
-      <div class="stats-grid">
-        <div class="stat-card stat-open">
-          <div class="stat-value" id="stat-open">0</div>
-          <div class="stat-label">Open Tickets</div>
-        </div>
-        <div class="stat-card stat-late">
-          <div class="stat-value" id="stat-late">0</div>
-          <div class="stat-label">Late / Overdue</div>
-        </div>
-        <div class="stat-card stat-escalated">
-          <div class="stat-value" id="stat-escalated">0</div>
-          <div class="stat-label">Escalated</div>
-        </div>
-        <div class="stat-card stat-fixed">
-          <div class="stat-value" id="stat-fixed">0</div>
-          <div class="stat-label">Fixed / Closed</div>
-        </div>
-        <div class="stat-card stat-pending">
-          <div class="stat-value" id="stat-pending">0</div>
-          <div class="stat-label">Pending Approvals</div>
-        </div>
+      <div class="stats">
+        <span class="hot"><b id="stat-late">0</b>late</span>
+        <span class="hot"><b id="stat-escalated">0</b>escalated</span>
+        <span><b id="stat-open">0</b>open</span>
+        <span><b id="stat-fixed">0</b>fixed</span>
+        <span class="pending-stat"><b id="stat-pending">0</b>awaiting approval</span>
       </div>
 
-      <div class="tabs">
-        <button type="button" class="tab-btn active" data-tab="overview">Tickets &amp; Alerts</button>
-        <button type="button" class="tab-btn" data-tab="residents">
-          Residents &amp; Approvals <span id="tab-pending-badge" class="pill-count hidden">0</span>
-        </button>
-        <button type="button" class="tab-btn" data-tab="roster">Roster CSV Import</button>
-        <button type="button" class="tab-btn" data-tab="staff">Technicians &amp; Escalation</button>
-        <button type="button" class="tab-btn" data-tab="audit">Audit &amp; Call Logs</button>
-      </div>
-
-      <!-- Tab: Overview & Tickets -->
-      <div id="tab-overview">
-        <div class="split-grid" style="margin-bottom: 18px;">
-          <div class="card" style="margin-bottom: 0;">
-            <h2>Escalated Tickets</h2>
+      <!-- Tab: Tickets & Alerts -->
+      <section id="tab-overview">
+        <div class="alerts-split">
+          <div class="panel-box">
+            <h2>Escalated tickets</h2>
             <div id="escalated-list"></div>
           </div>
-          <div class="card" style="margin-bottom: 0;">
-            <h2>Repeat-Fault Zones (30 days)</h2>
+          <div class="panel-box">
+            <h2>Repeat-fault zones (30 days)</h2>
             <div id="repeat-list"></div>
           </div>
         </div>
 
-        <div class="card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
-            <h2 style="margin:0;">All Tickets</h2>
-            <div class="actions-group">
-              <button type="button" id="run-scheduler-btn" class="btn btn-secondary btn-sm">Run Follow-up Tick</button>
-              <button type="button" id="refresh-dashboard-btn" class="btn btn-primary btn-sm">Refresh</button>
-            </div>
-          </div>
-
-          <div class="filters-bar">
-            <select id="ticket-filter-status">
-              <option value="">All Statuses</option>
-              <option value="open">Open</option>
-              <option value="assigned">Assigned</option>
-              <option value="scheduled">Scheduled</option>
-              <option value="in_progress">In progress</option>
-              <option value="reopened">Reopened</option>
-              <option value="escalated">Escalated</option>
-              <option value="resolved">Resolved</option>
-              <option value="closed">Closed</option>
-            </select>
-            <select id="ticket-filter-priority">
-              <option value="">All Priorities</option>
-              <option value="safety">Safety</option>
-              <option value="urgent">Urgent</option>
-              <option value="normal">Normal</option>
-            </select>
-            <select id="ticket-filter-category">
-              <option value="">All Categories</option>
-              <option value="electrical">electrical</option>
-              <option value="plumbing">plumbing</option>
-              <option value="wifi">wifi</option>
-              <option value="carpentry">carpentry</option>
-              <option value="cleaning">cleaning</option>
-              <option value="other">other</option>
-            </select>
-            <input type="text" id="ticket-filter-search" placeholder="Search room, issue, resident" />
-            <button type="button" id="apply-ticket-filters-btn" class="btn btn-secondary btn-sm">Filter</button>
-          </div>
-
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Ticket</th>
-                  <th>Status</th>
-                  <th>Priority</th>
-                  <th>Category</th>
-                  <th>Location</th>
-                  <th>Technician</th>
-                  <th>Due</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody id="tickets-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab: Residents & Approvals -->
-      <div id="tab-residents" class="card hidden">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
-          <h2 style="margin:0;">Residents &amp; Kipps Contact Sync</h2>
-          <button type="button" id="bulk-approve-btn" class="btn btn-success btn-sm">Bulk Approve Roster-Matched</button>
-        </div>
-
-        <div class="filters-bar">
-          <select id="filter-status">
-            <option value="">All Statuses</option>
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
-            <option value="rejected">Rejected</option>
-            <option value="blocked">Blocked</option>
+        <div class="row mb-md">
+          <input type="text" id="ticket-filter-search" placeholder="Search room, issue, resident or technician" aria-label="Search tickets" />
+          <select id="ticket-filter-status" aria-label="Filter status">
+            <option value="">All statuses</option>
+            <option value="open">Open</option>
+            <option value="assigned">Assigned</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="in_progress">In progress</option>
+            <option value="reopened">Reopened</option>
+            <option value="escalated">Escalated</option>
+            <option value="resolved">Resolved</option>
+            <option value="closed">Closed</option>
           </select>
-          <select id="filter-roster">
-            <option value="">All Verification</option>
-            <option value="true">Verified against college data</option>
-            <option value="false">Manual check needed</option>
+          <select id="ticket-filter-priority" aria-label="Filter priority">
+            <option value="">All priorities</option>
+            <option value="safety">Safety</option>
+            <option value="urgent">Urgent</option>
+            <option value="normal">Normal</option>
           </select>
-          <input type="text" id="filter-block" placeholder="Block / Building" />
-          <input type="text" id="filter-search" placeholder="Search name, ID, phone" />
-          <button type="button" id="apply-filters-btn" class="btn btn-secondary btn-sm">Filter</button>
-        </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Resident</th>
-                <th>ID &amp; Location</th>
-                <th>Verification</th>
-                <th>Approval &amp; Kipps Stage / Tags</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="residents-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Tab: Roster CSV Import -->
-      <div id="tab-roster" class="card hidden">
-        <h2>Official Roster CSV Import</h2>
-        <p class="subtitle">
-          Required columns: <code>identifier, name, block, room</code> (optional: <code>zone, department_or_year</code>).
-          Any <code>guardian_phone</code> / <code>parent_phone</code> column is automatically dropped and stored only as salted SHA-256 hashes.
-        </p>
-
-        <div id="csv-result" class="alert hidden"></div>
-
-        <form id="csv-import-form">
-          <div class="grid-2">
-            <div class="field">
-              <label for="csv-property">Property</label>
-              <select id="csv-property"></select>
-            </div>
-            <div class="field">
-              <label for="csv-file">Upload CSV File (max 2 MB)</label>
-              <input type="file" id="csv-file" accept=".csv,text/csv" />
-            </div>
-          </div>
-          <div class="field">
-            <label for="csv-text">Or Paste CSV Text</label>
-            <textarea id="csv-text" rows="5" placeholder="identifier,name,block,room,zone,department_or_year,guardian_phone"></textarea>
-          </div>
-          <button type="submit" class="btn btn-primary">Import Roster CSV</button>
-        </form>
-      </div>
-
-      <!-- Tab: Technicians & Escalation Phone -->
-      <div id="tab-staff" class="card hidden">
-        <h2>Technicians</h2>
-        <form id="staff-form" class="filters-bar" style="margin-bottom:18px;">
-          <input type="text" id="staff-name" placeholder="Technician name" required />
-          <input type="tel" id="staff-phone" placeholder="Mobile (+91...)" required />
-          <select id="staff-category">
+          <select id="ticket-filter-category" aria-label="Filter category">
+            <option value="">All categories</option>
             <option value="electrical">electrical</option>
             <option value="plumbing">plumbing</option>
             <option value="wifi">wifi</option>
@@ -242,46 +105,120 @@
             <option value="cleaning">cleaning</option>
             <option value="other">other</option>
           </select>
-          <button type="submit" class="btn btn-primary btn-sm">Add Technician</button>
+          <button type="button" id="apply-ticket-filters-btn">Filter</button>
+          <button type="button" id="run-scheduler-btn">Run follow-up</button>
+          <button type="button" id="refresh-dashboard-btn" class="go">Refresh</button>
+        </div>
+
+        <div id="tickets-slips" class="slips"></div>
+      </section>
+
+      <!-- Tab: Residents & Approvals -->
+      <section id="tab-residents" class="hidden">
+        <div class="row mb-md">
+          <h2 class="spacer">Residents &amp; Kipps sync</h2>
+          <button type="button" id="bulk-approve-btn" class="go">Approve all roster matches</button>
+        </div>
+
+        <div class="row mb-md">
+          <select id="filter-status" aria-label="Filter resident status">
+            <option value="">All statuses</option>
+            <option value="pending">Pending</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+            <option value="blocked">Blocked</option>
+          </select>
+          <select id="filter-roster" aria-label="Filter roster match">
+            <option value="">All verification</option>
+            <option value="true">Verified against college data</option>
+            <option value="false">Manual check needed</option>
+          </select>
+          <input type="text" id="filter-block" placeholder="Block / Building" aria-label="Filter block" />
+          <input type="text" id="filter-search" placeholder="Search name, ID, phone" aria-label="Search residents" />
+          <button type="button" id="apply-filters-btn">Filter</button>
+        </div>
+
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Resident</th>
+                <th>ID &amp; Room</th>
+                <th>College record</th>
+                <th>Status &amp; Kipps stage / tags</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="residents-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: Roster import -->
+      <section id="tab-roster" class="hidden">
+        <h2>Import the official roster</h2>
+        <p>
+          Needs <code>identifier, name, block, room</code>. <code>zone</code>, <code>department_or_year</code>, and <code>email</code> are optional.
+          Guardian phone columns are dropped and kept only as salted SHA-256 hashes.
+        </p>
+
+        <div id="csv-result" class="alert hidden" role="status"></div>
+
+        <form id="csv-import-form" class="roster-form">
+          <label for="csv-property">Property
+            <select id="csv-property"></select>
+          </label>
+          <label for="csv-file">CSV file (up to 2 MB)
+            <input type="file" id="csv-file" accept=".csv,text/csv" />
+          </label>
+          <label for="csv-text">Or paste CSV
+            <textarea id="csv-text" placeholder="identifier,name,block,room,zone,department_or_year,email"></textarea>
+          </label>
+          <div>
+            <button type="submit" class="go">Import roster</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Tab: Technicians & Escalation -->
+      <section id="tab-staff" class="hidden">
+        <h2>Technicians</h2>
+        <form id="staff-form" class="row mb-md">
+          <input type="text" id="staff-name" placeholder="Name" required />
+          <input type="tel" id="staff-phone" placeholder="+91 mobile" required />
+          <select id="staff-category" aria-label="Category">
+            <option value="electrical">electrical</option>
+            <option value="plumbing">plumbing</option>
+            <option value="wifi">wifi</option>
+            <option value="carpentry">carpentry</option>
+            <option value="cleaning">cleaning</option>
+            <option value="other">other</option>
+          </select>
+          <button type="submit" class="go">Add technician</button>
         </form>
 
-        <div class="table-wrap" style="margin-bottom:24px;">
+        <div class="scroll mb-md">
           <table>
             <thead>
               <tr>
                 <th>Name</th>
+                <th>Work</th>
                 <th>Phone</th>
-                <th>Category</th>
-                <th>Active</th>
+                <th>Status</th>
               </tr>
             </thead>
             <tbody id="staff-tbody"></tbody>
           </table>
         </div>
 
-        <h2>Property Escalation Phones</h2>
+        <h2 class="mt-lg">Escalation phones</h2>
         <div id="properties-settings"></div>
-      </div>
+      </section>
 
-      <!-- Tab: Audit & Call Logs -->
-      <div id="tab-audit" class="card hidden">
-        <h2>Audit Log</h2>
-        <div class="table-wrap" style="margin-bottom:24px;">
-          <table>
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Actor</th>
-                <th>Action</th>
-                <th>Target</th>
-              </tr>
-            </thead>
-            <tbody id="audit-tbody"></tbody>
-          </table>
-        </div>
-
-        <h2>Outbound / Inbound Call Logs</h2>
-        <div class="table-wrap">
+      <!-- Tab: Call and audit logs -->
+      <section id="tab-audit" class="hidden">
+        <h2>Calls</h2>
+        <div class="scroll mb-md">
           <table>
             <thead>
               <tr>
@@ -296,65 +233,76 @@
             <tbody id="calls-tbody"></tbody>
           </table>
         </div>
-      </div>
-    </section>
+
+        <h2 class="mt-lg">Audit</h2>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Who</th>
+                <th>Action</th>
+                <th>Target</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </main>
 
   <!-- Ticket Detail Timeline Modal -->
-  <div id="ticket-modal" class="modal-backdrop hidden">
+  <div id="ticket-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tm-title">
     <div class="modal">
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-        <h2 id="tm-title" style="margin:0;">Ticket Details</h2>
-        <button type="button" id="tm-close-btn" class="btn btn-secondary btn-sm">Close</button>
+      <div class="row mb-sm">
+        <h2 id="tm-title" class="spacer">Ticket details</h2>
+        <button type="button" id="tm-close-btn" class="btn-sm">Close</button>
       </div>
-      <div id="tm-meta" style="margin-top:12px;"></div>
-      <h3 style="margin:18px 0 6px; font-size:1rem;">Event Timeline</h3>
+      <div id="tm-meta"></div>
+      <h3 class="mt-md">Event timeline</h3>
       <ul id="tm-timeline" class="timeline"></ul>
-      <h3 style="margin:18px 0 6px; font-size:1rem;">Call Logs</h3>
+      <h3 class="mt-md">Call logs</h3>
       <div id="tm-calls"></div>
     </div>
   </div>
 
   <!-- Edit & Approve Modal -->
-  <div id="edit-modal" class="modal-backdrop hidden">
+  <div id="edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="edit-title">
     <div class="modal">
-      <h2>Edit Details &amp; Approve</h2>
+      <h2 id="edit-title">Edit details &amp; approve</h2>
       <form id="edit-approve-form">
         <input type="hidden" id="edit-id" />
-        <div class="field">
-          <label for="edit-name">Full Name</label>
+        <label for="edit-name">Full name
           <input type="text" id="edit-name" required />
-        </div>
-        <div class="field">
-          <label for="edit-email">Email (optional)</label>
+        </label>
+        <label for="edit-email">Email (optional)
           <input type="email" id="edit-email" placeholder="name@example.com" maxlength="160" />
-        </div>
-        <div class="field">
-          <label for="edit-identifier">Identifier</label>
+        </label>
+        <label for="edit-identifier">Identifier
           <input type="text" id="edit-identifier" required />
-        </div>
-        <div class="grid-2">
-          <div class="field">
-            <label for="edit-block">Block / Building</label>
+        </label>
+        <div class="modal-grid">
+          <label for="edit-block">Block / Building
             <input type="text" id="edit-block" required />
-          </div>
-          <div class="field">
-            <label for="edit-room">Room / Flat</label>
+          </label>
+          <label for="edit-room">Room / Flat
             <input type="text" id="edit-room" required />
-          </div>
+          </label>
         </div>
-        <div class="field" style="display:flex; align-items:center; gap:8px;">
-          <input type="checkbox" id="edit-confirm-call" style="width:auto;" />
-          <label for="edit-confirm-call" style="margin:0;">Send confirmation call (respects MOCK_CALLS)</label>
-        </div>
-        <div style="display:flex; gap:10px; justify-content:flex-end;">
-          <button type="button" id="edit-cancel-btn" class="btn btn-secondary">Cancel</button>
-          <button type="submit" class="btn btn-success">Save &amp; Approve</button>
+        <label class="checkbox-row" for="edit-confirm-call">
+          <input type="checkbox" id="edit-confirm-call" />
+          <span>Send confirmation call (respects MOCK_CALLS)</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="edit-cancel-btn">Cancel</button>
+          <button type="submit" class="go">Save &amp; approve</button>
         </div>
       </form>
     </div>
   </div>
 
+  <script src="/public/theme.js"></script>
   <script src="/public/admin.js"></script>
 </body>
 </html>

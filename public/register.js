@@ -1,5 +1,6 @@
 (() => {
   const form = document.getElementById('register-form');
+  const registerCard = document.getElementById('register-card');
   const propertySelect = document.getElementById('property_id');
   const identifierInput = document.getElementById('identifier');
   const nameInput = document.getElementById('name');
@@ -15,6 +16,8 @@
   const successMessage = document.getElementById('success-message');
   const successDetails = document.getElementById('success-details');
   const registerAnotherBtn = document.getElementById('register-another-btn');
+  const voiceBox = document.getElementById('voice-number-box');
+  const voiceValue = document.getElementById('voice-number-value');
 
   const labelIdentifier = document.getElementById('label-identifier');
   const labelBlock = document.getElementById('label-block');
@@ -22,13 +25,13 @@
 
   let properties = [];
 
-  function showAlert(el, type, message) {
-    el.className = `alert alert-${type}`;
+  function showAlert(el, type, message, extraClass = '') {
+    el.className = `alert alert-${type}${extraClass ? ` ${extraClass}` : ''}`;
     el.textContent = message;
   }
 
   function hideAlert(el) {
-    el.className = 'alert hidden';
+    el.className = 'alert hidden wide';
     el.textContent = '';
   }
 
@@ -41,17 +44,33 @@
     labelRoom.textContent = prop.labels.roomLabel;
 
     if (prop.type === 'society') {
-      identifierInput.placeholder = 'e.g. A-402';
-      blockInput.placeholder = 'e.g. Tower A';
-      roomInput.placeholder = 'e.g. 402';
+      identifierInput.placeholder = 'Flat ID';
+      blockInput.placeholder = 'Building / Tower';
+      roomInput.placeholder = 'Flat number';
     } else if (prop.type === 'office') {
-      identifierInput.placeholder = 'e.g. EMP1024';
-      blockInput.placeholder = 'e.g. Floor 3';
-      roomInput.placeholder = 'e.g. Desk 14';
+      identifierInput.placeholder = 'Employee ID';
+      blockInput.placeholder = 'Floor / Wing';
+      roomInput.placeholder = 'Desk / Cabin';
     } else {
-      identifierInput.placeholder = 'e.g. MBM2024CS003';
-      blockInput.placeholder = 'e.g. Block A';
-      roomInput.placeholder = 'e.g. 214';
+      identifierInput.placeholder = 'Roll number';
+      blockInput.placeholder = 'Hostel / Block';
+      roomInput.placeholder = 'Room number';
+    }
+  }
+
+  async function loadPublicConfig() {
+    try {
+      const res = await fetch('/api/config/public');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.public_voice_number) {
+        voiceValue.textContent = data.public_voice_number;
+        voiceBox.classList.remove('hidden');
+      } else {
+        voiceBox.classList.add('hidden');
+      }
+    } catch {
+      // Non-fatal: simply keep callout hidden
     }
   }
 
@@ -69,16 +88,20 @@
       }
       updateFieldLabels();
     } catch {
-      showAlert(formAlert, 'error', 'Failed to load properties. Please refresh the page.');
+      showAlert(formAlert, 'error', 'Failed to load properties. Please refresh the page.', 'wide');
     }
   }
 
+  /**
+   * Privacy-safe roster lookup:
+   * Shows ONLY whether the ID exists + masked name (no email, phone, room, or full details).
+   */
   async function lookupRoster() {
     hideAlert(formAlert);
     const propertyId = Number(propertySelect.value);
     const identifier = identifierInput.value.trim();
     if (!identifier) {
-      showAlert(rosterStatus, 'warn', 'Please enter your ID first.');
+      showAlert(rosterStatus, 'warn', 'Enter your ID first.', 'wide');
       return;
     }
 
@@ -91,29 +114,28 @@
       });
       const data = await res.json();
       if (!res.ok) {
-        showAlert(rosterStatus, 'error', data.error || 'Could not verify ID.');
+        showAlert(rosterStatus, 'error', data.error || 'Could not verify ID.', 'wide');
         return;
       }
 
-      if (data.match && data.entry) {
-        nameInput.value = data.entry.name || '';
-        blockInput.value = data.entry.block_or_building || '';
-        roomInput.value = data.entry.room_or_flat || '';
-        if (data.entry.email) emailInput.value = data.entry.email;
+      if (data.match) {
+        const masked = data.masked_name ? `: ${data.masked_name}` : '';
         showAlert(
           rosterStatus,
           'success',
-          `Verified against official records (${data.entry.identifier}). Please confirm details and enter your own mobile number.`
+          `ID found in official records (${data.identifier}${masked}). Full details will be matched when you submit.`,
+          'wide'
         );
       } else {
         showAlert(
           rosterStatus,
           'warn',
-          'ID not found in preloaded records. You can still submit — the administrator will perform a manual check.'
+          'ID not found in preloaded records. You can still submit — the Chief Warden will check manually.',
+          'wide'
         );
       }
     } catch {
-      showAlert(rosterStatus, 'error', 'Network error while verifying ID.');
+      showAlert(rosterStatus, 'error', 'Network error while verifying ID.', 'wide');
     } finally {
       lookupBtn.disabled = false;
     }
@@ -142,11 +164,11 @@
       });
       const data = await res.json();
       if (!res.ok) {
-        showAlert(formAlert, 'error', data.error || 'Registration failed.');
+        showAlert(formAlert, 'error', data.error || 'Registration failed.', 'wide');
         return;
       }
 
-      form.closest('.card').classList.add('hidden');
+      registerCard.classList.add('hidden');
       successCard.classList.remove('hidden');
       successMessage.textContent = data.message || 'Request sent.';
 
@@ -158,12 +180,11 @@
         ['Location', `${data.block_or_building}, ${data.room_or_flat} (${data.zone})`],
         ['Mobile', data.phone],
         ...(data.email ? [['Email', data.email]] : []),
-        ['Verification', data.roster_match ? 'Verified against official records' : 'Manual check needed'],
+        ['Verification', data.roster_match ? 'Verified against college data' : 'Manual check needed'],
         ['Status', data.status],
       ];
       for (const [k, v] of lines) {
         const p = document.createElement('p');
-        p.style.margin = '6px 0';
         const strong = document.createElement('strong');
         strong.textContent = `${k}: `;
         p.appendChild(strong);
@@ -171,7 +192,7 @@
         successDetails.appendChild(p);
       }
     } catch {
-      showAlert(formAlert, 'error', 'Network error while submitting registration.');
+      showAlert(formAlert, 'error', 'Network error while submitting registration.', 'wide');
     } finally {
       submitBtn.disabled = false;
     }
@@ -188,9 +209,10 @@
     hideAlert(formAlert);
     hideAlert(rosterStatus);
     successCard.classList.add('hidden');
-    form.closest('.card').classList.remove('hidden');
+    registerCard.classList.remove('hidden');
     updateFieldLabels();
   });
 
+  loadPublicConfig();
   loadProperties();
 })();
