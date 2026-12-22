@@ -8,6 +8,8 @@ const {
   stageToTag,
   getTimers,
   computeDueAt,
+  validateScheduledFor,
+  formatIstSlot,
   classifyComplaint,
   deriveZone,
 } = require('../src/utils/rules');
@@ -89,4 +91,17 @@ test('rules: classifyComplaint detects category and safety/urgent priorities', (
 test('deriveZone builds Block + Floor zone string', () => {
   assert.equal(deriveZone('Block A', '214'), 'Block A - Floor 2');
   assert.equal(deriveZone('Tower B', '12'), 'Tower B - Ground/1');
+});
+
+test('validateScheduledFor enforces ISO format, future time, and 7-day limit in Asia/Kolkata', () => {
+  const now = new Date('2026-12-22T09:00:00.000Z'); // 14:30 IST
+  assert.equal(validateScheduledFor('not-a-date', now).ok, false);
+  assert.equal(validateScheduledFor('2026-12-22T14:00:00+05:30', now).ok, false); // past
+  assert.equal(validateScheduledFor('2026-12-30T14:00:00+05:30', now).ok, false); // >7 days
+  const ok = validateScheduledFor('2026-12-23T17:00', now); // naive -> IST
+  assert.equal(ok.ok, true);
+  assert.equal(ok.date.toISOString(), '2026-12-23T11:30:00.000Z');
+  const label = formatIstSlot(ok.date, now);
+  assert.equal(label.day, 'kal');
+  assert.match(label.time, /5:00/i);
 });

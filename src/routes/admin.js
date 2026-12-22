@@ -56,7 +56,7 @@ router.get('/residents', async (req, res, next) => {
        FROM tickets
        ORDER BY id DESC`
     );
-    const activeSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated', 'resolved']);
+    const activeSet = new Set(['open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated', 'resolved']);
     const latestActive = new Map();
     const latestClosed = new Map();
     for (const t of ticketRows) {
@@ -328,8 +328,8 @@ router.get('/dashboard', async (req, res, next) => {
 
     const [counts] = await db.query(
       `SELECT
-         SUM(CASE WHEN status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated') THEN 1 ELSE 0 END) AS open_count,
-         SUM(CASE WHEN status IN ('assigned', 'in_progress', 'reopened', 'escalated') AND due_at < ? THEN 1 ELSE 0 END) AS late_count,
+         SUM(CASE WHEN status IN ('open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated') THEN 1 ELSE 0 END) AS open_count,
+         SUM(CASE WHEN status IN ('assigned', 'scheduled', 'in_progress', 'reopened', 'escalated') AND COALESCE(scheduled_for, due_at) < ? THEN 1 ELSE 0 END) AS late_count,
          SUM(CASE WHEN status = 'escalated' THEN 1 ELSE 0 END) AS escalated_count,
          SUM(CASE WHEN status IN ('resolved', 'closed') THEN 1 ELSE 0 END) AS fixed_count,
          AVG(CASE WHEN rating IS NOT NULL THEN rating ELSE NULL END) AS avg_rating,

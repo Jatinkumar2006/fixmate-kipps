@@ -16,14 +16,14 @@ FixMate turns word-of-mouth maintenance into an accountable, automated workflow 
 
 1. **Resident Registration & Approval (`/register`, `/admin`):** Residents submit their details with their **own mobile number** (verified against an official college/society roster; guardian/parent phone numbers are blocked using salted SHA-256 hashes only). The Chief Warden approves them — triggering the **SAVE** automation to upsert their Kipps Contact.
 2. **Hinglish / Hindi / English Voice Intake:** Approved residents call the Kipps Voicebot. Unregistered, pending, rejected, or blocked callers are refused politely.
-3. **AI Action (`create_ticket`):** Classifies category & priority via deterministic rules (`src/utils/rules.js`), prevents duplicate open same-category tickets, assigns the least-loaded technician, computes `due_at`, syncs Kipps Contact stage/tags, and notifies the technician.
-4. **Automated Follow-Ups (`node-cron`, idempotent):**
-   - Overdue **reminder** to technician
-   - **Escalation** with full `ticket_events` history to the Chief Warden
-   - **Voice fallback** call to silent technician (and immediate call to Chief Warden for `safety` tickets)
-   - **Resolution confirmation loop** ("haan" closes, "nahi" reopens; 2nd reopen auto-escalates)
-   - **Next-day rating check-in** (1–5) synced to Contact `last_rating`
-   - **Repeat-fault detection** (3+ tickets in same property + zone + category within 30 days → `repeat-zone` tag + Chief Warden alert once per 7 days)
+3. **AI Action (`create_ticket`):** Classifies category & priority via deterministic rules (`src/utils/rules.js`), prevents duplicate open same-category tickets, assigns the least-loaded technician, stores optional resident `availability`, syncs Kipps Contact stage/tags, and contacts the technician asking when he can visit (no invented ETA).
+4. **Scheduling & Callback Loop (`update_ticket` + `node-cron`, idempotent):**
+   - Technician commits to a visit slot (`status: "scheduled"`, `scheduled_for` ISO 8601 `Asia/Kolkata`, future & within 7 days) → Contact moves to **`Scheduled`** (`stage:scheduled`, `custom_fields.scheduled_for`) and resident is notified with the exact day & time.
+   - **Pre-slot** (`assigned` / `reopened`): overdue reminder + escalation if no slot is committed by `due_at`.
+   - **Post-slot** (`scheduled`): reminder **30 min before `scheduled_for`** (1 min in `DEMO_MODE`), escalating to the Chief Warden with full `ticket_events` history if `scheduled_for + grace` passes with no resolve.
+   - **Safety outbound guard:** when `MOCK_CALLS=false`, only E.164 numbers in `OUTBOUND_ALLOWLIST` are dialed; everything else is mock-logged (`blocked_not_allowlisted`).
+   - **Resolution confirmation loop** ("haan" closes + rating check-in; "nahi" clears slot, reopens, asks technician for a new slot, informs Chief Warden; 2nd reopen auto-escalates).
+   - **Repeat-fault detection** (3+ tickets in same property + zone + category within 30 days → `repeat-zone` tag + Chief Warden alert once per 7 days).
 5. **Admin Dashboard (`/admin`):** Live counts (open, late, escalated, fixed, pending approvals), ticket detail timeline (`ticket_events`), escalated list, repeat-fault zones, residents with Kipps stage/tags, CSV roster import, technician management, audit & call logs.
 
 > **Source of truth:** Full tickets and `ticket_events` history live in **MySQL**. Each **Kipps Contact** holds the person's **current stage, tags, and custom fields** — always computed from their latest **ACTIVE** ticket (or `Closed` / `Registered` when none are active).
@@ -73,8 +73,9 @@ Because Kipps OpenAPI has no native `stage` field on Contacts (`docs/kipps-notes
 | Category | `custom_fields.category` + tag | `electrical`, `plumbing`, `wifi`, `carpentry`, `cleaning`, `other` |
 | Priority | `custom_fields.priority` + tag | `normal`, `urgent`, `safety` |
 | Last Rating | `custom_fields.last_rating` | `text` (`1`–`5`) |
-| **Pipeline Stage** | `custom_fields.stage` (`single_select`) | `Registered`, `New complaint`, `Assigned`, `In progress`, `Resolved`, `Closed`, `Reopened`, `Escalated` |
-| **Mirrored Stage Tag** | `tags[]` | `stage:registered`, `stage:new-complaint`, `stage:assigned`, `stage:in-progress`, `stage:resolved`, `stage:closed`, `stage:reopened`, `stage:escalated` |
+| **Pipeline Stage** | `custom_fields.stage` (`single_select`) | `Registered`, `New complaint`, `Assigned`, `Scheduled`, `In progress`, `Resolved`, `Closed`, `Reopened`, `Escalated` |
+| **Mirrored Stage Tag** | `tags[]` | `stage:registered`, `stage:new-complaint`, `stage:assigned`, `stage:scheduled`, `stage:in-progress`, `stage:resolved`, `stage:closed`, `stage:reopened`, `stage:escalated` |
+| Scheduled Slot | `custom_fields.scheduled_for` | ISO 8601 datetime |
 | Access / Status Tags | `tags[]` | `approved-resident`, `rejected`, `blocked` |
 | Alert Tags | `tags[]` | `escalated`, `repeat-zone` |
 

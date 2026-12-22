@@ -5,6 +5,16 @@ const toBool = (val, fallback = false) => {
   return ['1', 'true', 'yes', 'on'].includes(String(val).trim().toLowerCase());
 };
 
+const { normalizePhone } = require('./utils/phone');
+
+function parseAllowlist(raw) {
+  if (!raw) return [];
+  return String(raw)
+    .split(',')
+    .map((p) => normalizePhone(p.trim()))
+    .filter(Boolean);
+}
+
 const config = {
   port: Number(process.env.PORT) || 3000,
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -15,6 +25,7 @@ const config = {
     toBool(process.env.DEMO_MODE, false)
   ),
   mockCalls: toBool(process.env.MOCK_CALLS, true),
+  outboundAllowlist: parseAllowlist(process.env.OUTBOUND_ALLOWLIST),
   activeChannel: (process.env.ACTIVE_CHANNEL || 'voice').toLowerCase(),
 
   db: {

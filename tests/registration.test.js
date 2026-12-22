@@ -326,9 +326,12 @@ test('approve upserts Kipps Contact with stage single_select + mirrored stage:re
   assert.equal(http.calls.some((c) => c.url.includes('/campaign/webhook/')), false);
 });
 
-test('triggerOutboundCall hits Kipps campaign webhook when MOCK_CALLS=false', async () => {
+test('triggerOutboundCall hits Kipps campaign webhook when MOCK_CALLS=false and phone is allowlisted', async () => {
   const http = createMockHttp();
-  const kipps = createKippsClient({ http, cfg: { ...baseCfg, mockCalls: false } });
+  const kipps = createKippsClient({
+    http,
+    cfg: { ...baseCfg, mockCalls: false, outboundAllowlist: ['+919829012345'] },
+  });
 
   const call = await kipps.triggerOutboundCall({
     phone: '+919829012345',
@@ -461,13 +464,19 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
   const alters = [];
   const fakeDb = {
     async query(sql, params = []) {
+      if (sql.includes('COLUMN_TYPE')) {
+        return [{ col_type: "enum('open','assigned','in_progress','resolved','closed','reopened','escalated')" }];
+      }
       if (sql.includes('information_schema.COLUMNS')) {
         return existingCols.has(`${params[0]}.${params[1]}`) ? [{ ok: 1 }] : [];
       }
       if (sql.startsWith('ALTER TABLE')) {
         alters.push(sql);
-        if (sql.includes('roster')) existingCols.add('roster.email');
-        if (sql.includes('residents')) existingCols.add('residents.email');
+        if (sql.includes('roster ADD COLUMN email')) existingCols.add('roster.email');
+        if (sql.includes('residents ADD COLUMN email')) existingCols.add('residents.email');
+        if (sql.includes('tickets ADD COLUMN availability')) existingCols.add('tickets.availability');
+        if (sql.includes('tickets ADD COLUMN scheduled_for')) existingCols.add('tickets.scheduled_for');
+        if (sql.includes('tickets ADD COLUMN scheduled_reminder_sent_at')) existingCols.add('tickets.scheduled_reminder_sent_at');
         return {};
       }
       return [];
@@ -475,10 +484,28 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
   };
 
   const r1 = await runSafeMigrations({ db: fakeDb });
-  assert.deepEqual(r1.added, ['residents.email']);
-  assert.equal(alters.length, 1);
+  assert.deepEqual(r1.added, [
+    'residents.email',
+    'tickets.availability',
+    'tickets.scheduled_for',
+    'tickets.scheduled_reminder_sent_at',
+    'tickets.status:scheduled',
+  ]);
+  assert.equal(alters.length, 5);
+
+  // Switch COLUMN_TYPE mock to include 'scheduled' on re-run
+  fakeDb.query = async (sql, params = []) => {
+    if (sql.includes('COLUMN_TYPE')) {
+      return [{ col_type: "enum('open','assigned','scheduled','in_progress','resolved','closed','reopened','escalated')" }];
+    }
+    if (sql.includes('information_schema.COLUMNS')) {
+      return existingCols.has(`${params[0]}.${params[1]}`) ? [{ ok: 1 }] : [];
+    }
+    alters.push(sql);
+    return {};
+  };
 
   const r2 = await runSafeMigrations({ db: fakeDb });
   assert.deepEqual(r2.added, []);
-  assert.equal(alters.length, 1);
+  assert.equal(alters.length, 5);
 });

@@ -104,7 +104,7 @@ function createDemoDb() {
       if (s.includes("FROM users u JOIN properties p") && s.includes("u.role = 'admin'")) return state.users.filter((u) => u.phone === params[0]).map((u) => ({ ...u, property_name: state.properties[0].name, admin_label: 'Chief Warden' }));
       if (s.includes('FROM staff s JOIN properties p') && s.includes('WHERE s.phone = ?')) return state.staff.filter((x) => x.phone === params[0]).map((x) => ({ ...x, property_name: state.properties[0].name }));
       if (s.includes('FROM residents r JOIN properties p') && s.includes('WHERE r.phone = ?')) return state.residents.filter((r) => r.phone === params[0]).map((r) => ({ ...r, property_name: state.properties[0].name, property_type: 'hostel', admin_label: 'Chief Warden', admin_phone: '+919829000001' }));
-      if (s.includes('FROM tickets') && s.includes('WHERE assigned_to = ?')) return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status));
+      if (s.includes('FROM tickets t LEFT JOIN residents r ON r.id = t.resident_id WHERE t.assigned_to = ?')) return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status)).map(joinTicket);
       if (s.includes('FROM tickets WHERE resident_id = ? AND status IN')) {
         return state.tickets.filter((t) => t.resident_id === params[0] && activeSet.has(t.status)).sort((a, b) => b.id - a.id).slice(0, 1);
       }
@@ -121,8 +121,9 @@ function createDemoDb() {
         const t = {
           id: state.nextTicketId++, property_id: params[0], resident_id: params[1], location: params[2],
           zone: params[3], category: params[4], priority: params[5], description: params[6],
-          channel: params[7], status: params[8], assigned_to: params[9], due_at: params[10],
-          reminder_sent_at: null, voice_fallback_sent_at: null, escalated_at: params[11],
+          availability: params[7], channel: params[8], status: params[9], assigned_to: params[10],
+          due_at: params[11], scheduled_for: null, scheduled_reminder_sent_at: null,
+          reminder_sent_at: null, voice_fallback_sent_at: null, escalated_at: params[12],
           resolved_at: null, closed_at: null, rating_requested_at: null, reopen_count: 0, rating: null, created_at: new Date(),
         };
         state.tickets.push(t);
@@ -139,11 +140,13 @@ function createDemoDb() {
       if (s.startsWith("UPDATE tickets SET status = 'resolved'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'resolved', resolved_at: params[0] }); return { affectedRows: 1 }; }
       if (s.startsWith("UPDATE tickets SET status = 'in_progress'")) { const t = state.tickets.find((x) => x.id === params[0]); if (t) t.status = 'in_progress'; return { affectedRows: 1 }; }
       if (s.startsWith("UPDATE tickets SET status = 'closed'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'closed', closed_at: params[0] }); return { affectedRows: 1 }; }
-      if (s.startsWith("UPDATE tickets SET status = 'reopened'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'reopened', reopen_count: params[0], resolved_at: null }); return { affectedRows: 1 }; }
+      if (s.startsWith("UPDATE tickets SET status = 'reopened'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'reopened', reopen_count: params[0], resolved_at: null, scheduled_for: null, scheduled_reminder_sent_at: null }); return { affectedRows: 1 }; }
       if (s.startsWith("UPDATE tickets SET status = 'escalated', reopen_count = ?")) { const t = state.tickets.find((x) => x.id === params[2]); if (t) Object.assign(t, { status: 'escalated', reopen_count: params[0], escalated_at: params[1] }); return { affectedRows: 1 }; }
       if (s.startsWith('UPDATE tickets SET rating = ?')) { const t = state.tickets.find((x) => x.id === params[1]); if (t) t.rating = params[0]; return { affectedRows: 1 }; }
+      if (s.includes('AND t.scheduled_reminder_sent_at IS NULL')) return [];
+      if (s.includes("WHERE t.status IN ('scheduled', 'in_progress') AND t.scheduled_for IS NOT NULL")) return [];
       if (s.includes("AND t.reminder_sent_at IS NULL")) {
-        return state.tickets.filter((t) => ['assigned', 'in_progress', 'reopened'].includes(t.status) && new Date(t.due_at) <= params[0] && !t.reminder_sent_at).map(joinTicket);
+        return state.tickets.filter((t) => ['assigned', 'in_progress', 'reopened'].includes(t.status) && !t.scheduled_for && new Date(t.due_at) <= params[0] && !t.reminder_sent_at).map(joinTicket);
       }
       if (s.startsWith('UPDATE tickets SET reminder_sent_at = ?')) { const t = state.tickets.find((x) => x.id === params[1]); if (t && !t.reminder_sent_at) t.reminder_sent_at = params[0]; return { affectedRows: 1 }; }
       if (s.includes("AND t.reminder_sent_at <= ? AND t.escalated_at IS NULL")) {

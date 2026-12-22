@@ -75,10 +75,19 @@ router.post('/create_ticket', requireAgentKey, async (req, res, next) => {
       throw new AppError(400, `Invalid priority. Allowed: ${PRIORITIES.join(', ')}`, 'INVALID_PRIORITY');
     }
 
+    const rawAvail = body.availability ?? null;
+    if (rawAvail !== null && rawAvail !== undefined && typeof rawAvail !== 'string') {
+      throw new AppError(400, 'availability must be a string', 'INVALID_AVAILABILITY');
+    }
+    if (typeof rawAvail === 'string' && rawAvail.length > 200) {
+      throw new AppError(400, 'availability exceeds 200 characters', 'AVAILABILITY_TOO_LONG');
+    }
+
     const result = await ticketService.createTicket({
       phone: readPhone(body),
       identifier: readIdentifier(body),
       description: rawDesc,
+      availability: typeof rawAvail === 'string' ? rawAvail.trim() || null : null,
       category,
       priority,
       location: typeof body.location === 'string' ? body.location.slice(0, 120) : null,
@@ -110,6 +119,7 @@ router.post('/update_ticket', requireAgentKey, async (req, res, next) => {
       phone: readPhone(body),
       ticketId: body.ticket_id ?? body.id,
       status: body.status,
+      scheduledFor: body.scheduled_for ?? null,
       note: typeof body.note === 'string' ? body.note.slice(0, 300) : '',
     });
     return res.status(result.allowed === false ? 403 : 200).json(result);

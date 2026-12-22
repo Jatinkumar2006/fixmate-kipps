@@ -17,7 +17,7 @@ const defaultKipps = require('./kipps');
 const { createKippsSyncService } = require('./kippsSync');
 const { createTicketService } = require('./tickets');
 const { getChannel } = require('./channels');
-const { getTimers } = require('../utils/rules');
+const { getTimers, formatIstSlot } = require('../utils/rules');
 
 function createScheduler({
   db = defaultDb,
@@ -43,6 +43,7 @@ function createScheduler({
     const timers = getTimers(cfg.demoMode);
     const stats = {
       reminders: 0,
+      scheduledReminders: 0,
       escalations: 0,
       voiceFallbacks: 0,
       ratingPrompts: 0,
@@ -51,13 +52,14 @@ function createScheduler({
     };
 
     try {
-      // 1. REMINDERS (overdue, no reminder sent yet)
+      // 1a. PRE-SLOT REMINDERS (assigned/reopened with no scheduled_for yet; due_at = deadline to commit a slot)
       const overdueRows = await db.query(
         `SELECT t.id, t.category, t.priority, t.location, t.zone, t.description, t.due_at,
                 t.assigned_to, s.name AS technician_name, s.phone AS technician_phone
          FROM tickets t
          JOIN staff s ON s.id = t.assigned_to
          WHERE t.status IN ('assigned', 'in_progress', 'reopened')
+           AND t.scheduled_for IS NULL
            AND t.due_at <= ?
            AND t.reminder_sent_at IS NULL
          LIMIT 50`,
@@ -77,7 +79,40 @@ function createScheduler({
         stats.reminders++;
       }
 
-      // 2. ESCALATIONS (reminder older than GRACE, not yet escalated)
+      // 1b. SCHEDULED PRE-VISIT REMINDER (30 min before scheduled_for; 1 min in DEMO_MODE)
+      const preVisitCutoff = new Date(now.getTime() + timers.scheduledReminderBeforeMinutes * 60 * 1000);
+      const scheduledRemRows = await db.query(
+        `SELECT t.id, t.category, t.priority, t.location, t.zone, t.description, t.scheduled_for,
+                t.assigned_to, s.name AS technician_name, s.phone AS technician_phone
+         FROM tickets t
+         JOIN staff s ON s.id = t.assigned_to
+         WHERE t.status = 'scheduled'
+           AND t.scheduled_for IS NOT NULL
+           AND t.scheduled_for <= ?
+           AND t.scheduled_reminder_sent_at IS NULL
+         LIMIT 50`,
+        [preVisitCutoff]
+      );
+      for (const t of scheduledRemRows) {
+        await db.query(
+          'UPDATE tickets SET scheduled_reminder_sent_at = ? WHERE id = ? AND scheduled_reminder_sent_at IS NULL',
+          [now, t.id]
+        );
+        const scheduledLabel = formatIstSlot(t.scheduled_for, now);
+        const res = await activeChannel.sendScheduledReminder({
+          ticket: t,
+          technician: { name: t.technician_name, phone: t.technician_phone },
+          scheduledLabel,
+        });
+        await tickets.addTicketEvent(
+          t.id,
+          'scheduled_reminder_sent',
+          `Pre-visit reminder (${timers.scheduledReminderBeforeMinutes}m window) sent to ${t.technician_name} for ${scheduledLabel.full} IST (${res.outcome})`
+        );
+        stats.scheduledReminders++;
+      }
+
+      // 2a. PRE-SLOT ESCALATIONS (reminder older than GRACE, no slot committed, not yet escalated)
       const graceCutoff = new Date(now.getTime() - timers.graceAfterReminderMinutes * 60 * 1000);
       const escRows = await db.query(
         `SELECT t.*,
@@ -90,6 +125,7 @@ function createScheduler({
          JOIN properties p ON p.id = t.property_id
          LEFT JOIN staff s ON s.id = t.assigned_to
          WHERE t.status IN ('assigned', 'in_progress', 'reopened')
+           AND t.scheduled_for IS NULL
            AND t.reminder_sent_at IS NOT NULL
            AND t.reminder_sent_at <= ?
            AND t.escalated_at IS NULL
@@ -112,6 +148,47 @@ function createScheduler({
           adminPhone: t.admin_phone,
           adminLabel: t.admin_label || 'Chief Warden',
           summary: `Overdue escalation. History: ${history}`,
+        });
+        await tickets.syncResidentStageForTicket(t, 'Escalated', ['escalated']);
+        stats.escalations++;
+      }
+
+      // 2b. MISSED-SLOT ESCALATIONS (scheduled_for + scheduledGraceMinutes passed with no resolve)
+      const missedSlotCutoff = new Date(now.getTime() - timers.scheduledGraceMinutes * 60 * 1000);
+      const missedRows = await db.query(
+        `SELECT t.*,
+                r.name AS resident_name, r.phone AS resident_phone, r.block_or_building, r.room_or_flat,
+                r.kipps_contact_id AS resident_kipps_contact_id,
+                s.name AS technician_name, s.phone AS technician_phone,
+                p.name AS property_name, p.admin_label, p.admin_phone
+         FROM tickets t
+         JOIN residents r ON r.id = t.resident_id
+         JOIN properties p ON p.id = t.property_id
+         LEFT JOIN staff s ON s.id = t.assigned_to
+         WHERE t.status IN ('scheduled', 'in_progress')
+           AND t.scheduled_for IS NOT NULL
+           AND t.scheduled_for <= ?
+           AND t.escalated_at IS NULL
+         LIMIT 50`,
+        [missedSlotCutoff]
+      );
+      for (const t of missedRows) {
+        await db.query(
+          "UPDATE tickets SET status = 'escalated', escalated_at = ? WHERE id = ? AND escalated_at IS NULL",
+          [now, t.id]
+        );
+        const scheduledLabel = formatIstSlot(t.scheduled_for, now);
+        await tickets.addTicketEvent(
+          t.id,
+          'escalated',
+          `Missed scheduled slot (${scheduledLabel.full} IST + ${timers.scheduledGraceMinutes}m grace). Escalated to ${t.admin_label || 'Chief Warden'}.`
+        );
+        const history = await tickets.buildTicketHistorySummary(t.id);
+        await voiceFallback.notifyEscalation({
+          ticket: { ...t, status: 'escalated' },
+          adminPhone: t.admin_phone,
+          adminLabel: t.admin_label || 'Chief Warden',
+          summary: `Missed scheduled slot (${scheduledLabel.full} IST). History: ${history}`,
         });
         await tickets.syncResidentStageForTicket(t, 'Escalated', ['escalated']);
         stats.escalations++;

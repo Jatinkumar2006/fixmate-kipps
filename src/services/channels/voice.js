@@ -42,7 +42,8 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
   }
 
   async function notifyTechnicianAssigned({ ticket, technician, resident }) {
-    const message = `Ticket ${ticket.id}, ${ticket.priority}, ${ticket.location}, ${ticket.description}. Say 'aa raha hu' or 'done'.`;
+    const availText = ticket.availability ? ` Resident availability: ${ticket.availability}.` : '';
+    const message = `Ticket ${ticket.id} (${ticket.priority}): ${ticket.location}, ${ticket.description}.${availText} Aap kab aa sakte hain?`;
     return sendNotification({
       phone: technician.phone,
       recipientName: technician.name,
@@ -54,7 +55,42 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
         category: ticket.category,
         priority: ticket.priority,
         location: ticket.location,
+        availability: ticket.availability || '',
         resident_name: resident?.name || '',
+      },
+    });
+  }
+
+  async function notifyResidentScheduled({ ticket, resident, technician, scheduledLabel }) {
+    const day = scheduledLabel?.day || '';
+    const time = scheduledLabel?.time || '';
+    const message = `Ticket ${ticket.id}: ${technician.name} ${day} ${time} baje aapke room par aayenge, kripya room par rahiye.`;
+    return sendNotification({
+      phone: resident.phone,
+      recipientName: resident.name,
+      message,
+      ticketId: ticket.id,
+      context: {
+        event: 'ticket_scheduled',
+        ticket_id: ticket.id,
+        technician_name: technician.name,
+        scheduled_for: ticket.scheduled_for ? new Date(ticket.scheduled_for).toISOString() : '',
+      },
+    });
+  }
+
+  async function sendScheduledReminder({ ticket, technician, scheduledLabel }) {
+    const when = scheduledLabel?.full || 'jald';
+    const message = `Reminder: Ticket ${ticket.id} at ${ticket.location} (${ticket.category}) ${when} scheduled hai. Kripya samay par pahunchein.`;
+    return sendNotification({
+      phone: technician.phone,
+      recipientName: technician.name,
+      message,
+      ticketId: ticket.id,
+      context: {
+        event: 'scheduled_ticket_reminder',
+        ticket_id: ticket.id,
+        scheduled_for: ticket.scheduled_for ? new Date(ticket.scheduled_for).toISOString() : '',
       },
     });
   }
@@ -129,6 +165,8 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     name,
     sendNotification,
     notifyTechnicianAssigned,
+    notifyResidentScheduled,
+    sendScheduledReminder,
     sendReminder,
     notifyEscalation,
     notifyRepeatFault,

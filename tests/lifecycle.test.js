@@ -5,8 +5,8 @@ const { createTicketService } = require('../src/services/tickets');
 const { createScheduler } = require('../src/services/scheduler');
 
 function createLifecycleMockDb() {
-  const activeSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated']);
-  const syncActiveSet = new Set(['open', 'assigned', 'in_progress', 'reopened', 'escalated', 'resolved']);
+  const activeSet = new Set(['open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated']);
+  const syncActiveSet = new Set(['open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated', 'resolved']);
   const state = {
     properties: [
       { id: 1, name: 'MBM Boys Hostel, Jodhpur', type: 'hostel', admin_label: 'Chief Warden', admin_phone: '+919829000001' },
@@ -69,7 +69,7 @@ function createLifecycleMockDb() {
       if (s.includes('FROM residents r JOIN properties p') && s.includes('WHERE r.phone = ?')) {
         return state.residents.filter((r) => r.phone === params[0]).map((r) => ({ ...r, property_name: state.properties[0].name, property_type: 'hostel', admin_label: 'Chief Warden', admin_phone: '+919829000001' }));
       }
-      if (s.includes('FROM tickets') && s.includes('WHERE assigned_to = ?')) return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status));
+      if (s.includes('FROM tickets t LEFT JOIN residents r ON r.id = t.resident_id WHERE t.assigned_to = ?')) return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status)).map(joinTicket);
       if (s.includes('FROM tickets WHERE resident_id = ? AND status IN')) {
         return state.tickets
           .filter((t) => t.resident_id === params[0] && syncActiveSet.has(t.status))
@@ -95,8 +95,9 @@ function createLifecycleMockDb() {
         const t = {
           id: state.nextTicketId++, property_id: params[0], resident_id: params[1], location: params[2],
           zone: params[3], category: params[4], priority: params[5], description: params[6],
-          channel: params[7], status: params[8], assigned_to: params[9], due_at: params[10],
-          reminder_sent_at: null, voice_fallback_sent_at: null, escalated_at: params[11],
+          availability: params[7], channel: params[8], status: params[9], assigned_to: params[10],
+          due_at: params[11], scheduled_for: null, scheduled_reminder_sent_at: null,
+          reminder_sent_at: null, voice_fallback_sent_at: null, escalated_at: params[12],
           resolved_at: null, closed_at: null, rating_requested_at: null, reopen_count: 0, rating: null, created_at: new Date(),
         };
         state.tickets.push(t);
@@ -110,16 +111,32 @@ function createLifecycleMockDb() {
         return t ? [joinTicket(t)] : [];
       }
       if (s.startsWith('SELECT id, admin_label, admin_phone FROM properties')) return state.properties.filter((p) => p.id === params[0]);
+      if (s.startsWith("UPDATE tickets SET status = 'scheduled'")) {
+        const t = state.tickets.find((x) => x.id === params[1]);
+        if (t) Object.assign(t, { status: 'scheduled', scheduled_for: params[0], scheduled_reminder_sent_at: null });
+        return { affectedRows: 1 };
+      }
       if (s.startsWith("UPDATE tickets SET status = 'resolved'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'resolved', resolved_at: params[0] }); return { affectedRows: 1 }; }
       if (s.startsWith("UPDATE tickets SET status = 'in_progress'")) { const t = state.tickets.find((x) => x.id === params[0]); if (t) t.status = 'in_progress'; return { affectedRows: 1 }; }
       if (s.startsWith("UPDATE tickets SET status = 'closed'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'closed', closed_at: params[0] }); return { affectedRows: 1 }; }
-      if (s.startsWith("UPDATE tickets SET status = 'reopened'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'reopened', reopen_count: params[0], resolved_at: null }); return { affectedRows: 1 }; }
+      if (s.startsWith("UPDATE tickets SET status = 'reopened'")) { const t = state.tickets.find((x) => x.id === params[1]); if (t) Object.assign(t, { status: 'reopened', reopen_count: params[0], resolved_at: null, scheduled_for: null, scheduled_reminder_sent_at: null }); return { affectedRows: 1 }; }
       if (s.startsWith("UPDATE tickets SET status = 'escalated', reopen_count = ?")) { const t = state.tickets.find((x) => x.id === params[2]); if (t) Object.assign(t, { status: 'escalated', reopen_count: params[0], escalated_at: params[1] }); return { affectedRows: 1 }; }
       if (s.startsWith("UPDATE tickets SET status = 'escalated', escalated_at = ?")) { const t = state.tickets.find((x) => x.id === params[1]); if (t && !t.escalated_at) Object.assign(t, { status: 'escalated', escalated_at: params[0] }); return { affectedRows: 1 }; }
       if (s.startsWith('UPDATE tickets SET rating = ?')) { const t = state.tickets.find((x) => x.id === params[1]); if (t) t.rating = params[0]; return { affectedRows: 1 }; }
-      if (s.includes('AND t.reminder_sent_at IS NULL')) return state.tickets.filter((t) => ['assigned', 'in_progress', 'reopened'].includes(t.status) && new Date(t.due_at) <= params[0] && !t.reminder_sent_at).map(joinTicket);
+      if (s.includes('AND t.scheduled_reminder_sent_at IS NULL')) {
+        return state.tickets.filter((t) => t.status === 'scheduled' && t.scheduled_for && new Date(t.scheduled_for) <= params[0] && !t.scheduled_reminder_sent_at).map(joinTicket);
+      }
+      if (s.startsWith('UPDATE tickets SET scheduled_reminder_sent_at = ?')) {
+        const t = state.tickets.find((x) => x.id === params[1]);
+        if (t && !t.scheduled_reminder_sent_at) t.scheduled_reminder_sent_at = params[0];
+        return { affectedRows: 1 };
+      }
+      if (s.includes('AND t.reminder_sent_at IS NULL')) return state.tickets.filter((t) => ['assigned', 'in_progress', 'reopened'].includes(t.status) && !t.scheduled_for && new Date(t.due_at) <= params[0] && !t.reminder_sent_at).map(joinTicket);
       if (s.startsWith('UPDATE tickets SET reminder_sent_at = ?')) { const t = state.tickets.find((x) => x.id === params[1]); if (t && !t.reminder_sent_at) t.reminder_sent_at = params[0]; return { affectedRows: 1 }; }
-      if (s.includes('AND t.reminder_sent_at <= ? AND t.escalated_at IS NULL')) return state.tickets.filter((t) => ['assigned', 'in_progress', 'reopened'].includes(t.status) && t.reminder_sent_at && new Date(t.reminder_sent_at) <= params[0] && !t.escalated_at).map(joinTicket);
+      if (s.includes('AND t.reminder_sent_at <= ? AND t.escalated_at IS NULL')) return state.tickets.filter((t) => ['assigned', 'in_progress', 'reopened'].includes(t.status) && !t.scheduled_for && t.reminder_sent_at && new Date(t.reminder_sent_at) <= params[0] && !t.escalated_at).map(joinTicket);
+      if (s.includes("WHERE t.status IN ('scheduled', 'in_progress') AND t.scheduled_for IS NOT NULL")) {
+        return state.tickets.filter((t) => ['scheduled', 'in_progress'].includes(t.status) && t.scheduled_for && new Date(t.scheduled_for) <= params[0] && !t.escalated_at).map(joinTicket);
+      }
       if (s.includes('AND t.voice_fallback_sent_at IS NULL')) return state.tickets.filter((t) => ['assigned', 'in_progress', 'reopened', 'escalated'].includes(t.status) && t.reminder_sent_at && new Date(t.reminder_sent_at) <= params[0] && !t.voice_fallback_sent_at).map(joinTicket);
       if (s.startsWith('UPDATE tickets SET voice_fallback_sent_at = ?')) { const t = state.tickets.find((x) => x.id === params[1]); if (t && !t.voice_fallback_sent_at) t.voice_fallback_sent_at = params[0]; return { affectedRows: 1 }; }
       if (s.includes('AND t.rating IS NULL AND t.rating_requested_at IS NULL')) return state.tickets.filter((t) => t.status === 'closed' && t.rating === null && !t.rating_requested_at && new Date(t.closed_at || t.resolved_at) <= params[0]).map(joinTicket);
@@ -399,4 +416,89 @@ test('end-to-end kipps.upsertContact removes escalated and stale category/priori
   await svc.confirmTicket({ phone: '+919829200001', ticketId: t.ticket.id, confirmed: true });
   assert.deepEqual(patchedBody.tags.sort(), ['approved-resident', 'stage:closed']);
   assert.equal(patchedBody.custom_fields.stage, 'Closed');
+});
+
+test('scheduling loop: create_ticket omits fake ETA, stores availability, technician schedules, resident notified, scheduler tracks scheduled_for', async () => {
+  const db = createLifecycleMockDb();
+  const kipps = createFakeKipps();
+  const svc = createTicketService({ db, kipps, cfg });
+  const scheduler = createScheduler({ db, kipps, ticketService: svc, cfg });
+
+  const created = await svc.createTicket({
+    phone: '+919829200001',
+    description: 'fan kharab hai',
+    availability: 'aaj shaam 5-7 baje',
+  });
+  assert.equal(created.eta, null);
+  assert.equal(created.ticket.availability, 'aaj shaam 5-7 baje');
+  assert.equal(created.message.includes('ETA'), false);
+  // Tech notification includes availability & asks when he can come
+  const techCall = kipps.calls.at(-1);
+  assert.match(techCall.message, /aaj shaam 5-7 baje/);
+  assert.match(techCall.message, /kab aa sakte hain/);
+
+  // Technician get_context -> next_step = collect_schedule
+  const techCtx1 = await svc.getContext('+919829100001');
+  assert.equal(techCtx1.next_step, 'collect_schedule');
+  assert.equal(techCtx1.open_tickets[0].availability, 'aaj shaam 5-7 baje');
+
+  // Reject past date & >7 days
+  const pastRes = await svc.updateTicket({
+    phone: '+919829100001',
+    ticketId: created.ticket.id,
+    status: 'scheduled',
+    scheduledFor: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+  });
+  assert.equal(pastRes.ok, false);
+  assert.equal(pastRes.code, 'INVALID_SCHEDULED_FOR');
+
+  const farRes = await svc.updateTicket({
+    phone: '+919829100001',
+    ticketId: created.ticket.id,
+    status: 'scheduled',
+    scheduledFor: new Date(Date.now() + 9 * 24 * 60 * 60 * 1000).toISOString(),
+  });
+  assert.equal(farRes.ok, false);
+  assert.equal(farRes.code, 'INVALID_SCHEDULED_FOR');
+
+  // Valid slot: 5 minutes from now
+  const slotDate = new Date(Date.now() + 5 * 60 * 1000);
+  const schedRes = await svc.updateTicket({
+    phone: '+919829100001',
+    ticketId: created.ticket.id,
+    status: 'scheduled',
+    scheduledFor: slotDate.toISOString(),
+  });
+  assert.equal(schedRes.ok, true);
+  assert.equal(schedRes.status, 'scheduled');
+  assert.equal(schedRes.stage, 'Scheduled');
+  assert.equal(kipps.synced.at(-1).stage, 'Scheduled');
+  assert.equal(kipps.synced.at(-1).customFields.scheduled_for, slotDate.toISOString());
+
+  // Resident notified with committed time wording
+  const resCall = kipps.calls.at(-1);
+  assert.equal(resCall.phone, '+919829200001');
+  assert.match(resCall.message, /aapke room par aayenge, kripya room par rahiye/);
+
+  // Technician get_context now shows report_progress
+  const techCtx2 = await svc.getContext('+919829100001');
+  assert.equal(techCtx2.next_step, 'report_progress');
+
+  // Resident get_context includes status + scheduled_for
+  const resCtx = await svc.getContext('+919829200001');
+  assert.equal(resCtx.open_tickets[0].status, 'scheduled');
+  assert.ok(resCtx.open_tickets[0].scheduled_for);
+
+  // Scheduler pre-visit reminder (1m before in DEMO_MODE) fires once
+  const beforeTick = await scheduler.runTick(new Date(slotDate.getTime() - 30 * 1000));
+  assert.equal(beforeTick.stats.scheduledReminders, 1);
+  assert.equal(beforeTick.stats.escalations, 0);
+  const beforeTickDup = await scheduler.runTick(new Date(slotDate.getTime() - 20 * 1000));
+  assert.equal(beforeTickDup.stats.scheduledReminders, 0);
+
+  // Missed slot escalation (slot + 1m grace in DEMO_MODE) fires once
+  const missedTick = await scheduler.runTick(new Date(slotDate.getTime() + 90 * 1000));
+  assert.equal(missedTick.stats.escalations, 1);
+  const missedTickDup = await scheduler.runTick(new Date(slotDate.getTime() + 120 * 1000));
+  assert.equal(missedTickDup.stats.escalations, 0);
 });

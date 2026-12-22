@@ -22,6 +22,8 @@ const {
   PRIORITIES,
   classifyComplaint,
   computeDueAt,
+  validateScheduledFor,
+  formatIstSlot,
   deriveZone,
   getTimers,
   TICKET_STATUS_TO_STAGE,
@@ -31,7 +33,7 @@ const MANAGED_TICKET_TAGS = Object.freeze([...CATEGORIES, ...PRIORITIES, 'escala
 const { safeText } = require('../utils/csv');
 const { AppError } = require('../middleware/errors');
 
-const ACTIVE_TICKET_STATUSES = ['open', 'assigned', 'in_progress', 'reopened', 'escalated'];
+const ACTIVE_TICKET_STATUSES = ['open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated'];
 
 function formatEta(dueAt, demoMode = false) {
   if (!dueAt) return 'immediately';
@@ -180,17 +182,25 @@ function createTicketService({
     if (techs.length > 0) {
       const tech = techs[0];
       const assigned = await db.query(
-        `SELECT id, location, zone, category, priority, status, due_at
-         FROM tickets
-         WHERE assigned_to = ? AND status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated')
-         ORDER BY FIELD(priority, 'safety', 'urgent', 'normal'), due_at ASC
+        `SELECT t.id, r.block_or_building AS block, r.room_or_flat AS room,
+                t.location, t.zone, t.category, t.priority, t.description,
+                t.status, t.scheduled_for, t.availability, t.due_at
+         FROM tickets t
+         LEFT JOIN residents r ON r.id = t.resident_id
+         WHERE t.assigned_to = ? AND t.status IN ('open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated')
+         ORDER BY FIELD(t.priority, 'safety', 'urgent', 'normal'), COALESCE(t.scheduled_for, t.due_at) ASC
          LIMIT 10`,
         [tech.id]
       );
+      const needsSchedule = assigned.some(
+        (t) => ['open', 'assigned', 'reopened'].includes(t.status) && !t.scheduled_for
+      );
+      const nextStep = needsSchedule ? 'collect_schedule' : 'report_progress';
       return {
         allowed: true,
         role: 'technician',
         status: 'active',
+        next_step: nextStep,
         phone,
         technician: tech,
         open_tickets: assigned,
@@ -242,10 +252,11 @@ function createTicketService({
     }
 
     const openTickets = await db.query(
-      `SELECT t.id, t.category, t.priority, t.status, t.location, t.due_at, s.name AS technician_name
+      `SELECT t.id, t.category, t.priority, t.status, t.location, t.description,
+              t.availability, t.scheduled_for, t.due_at, s.name AS technician_name
        FROM tickets t
        LEFT JOIN staff s ON s.id = t.assigned_to
-       WHERE t.resident_id = ? AND t.status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated')
+       WHERE t.resident_id = ? AND t.status IN ('open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated', 'resolved')
        ORDER BY t.created_at DESC
        LIMIT 5`,
       [resident.id]
@@ -343,6 +354,7 @@ function createTicketService({
     phone,
     identifier = null,
     description,
+    availability = null,
     category = null,
     priority = null,
     location = null,
@@ -368,6 +380,7 @@ function createTicketService({
     if (!cleanDescription) {
       throw new AppError(400, 'Complaint description is required', 'MISSING_DESCRIPTION');
     }
+    const cleanAvailability = availability ? safeText(availability, 200) : null;
 
     const resident = ctx.resident;
     const classified = classifyComplaint(cleanDescription, category, priority);
@@ -409,8 +422,8 @@ function createTicketService({
     // 3. Persist ticket FIRST in MySQL (never lose a complaint even if Kipps is down)
     const insertRes = await db.query(
       `INSERT INTO tickets
-        (property_id, resident_id, location, zone, category, priority, description, channel, status, assigned_to, due_at, escalated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (property_id, resident_id, location, zone, category, priority, description, availability, channel, status, assigned_to, due_at, escalated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         resident.property_id,
         resident.id,
@@ -419,6 +432,7 @@ function createTicketService({
         classified.category,
         classified.priority,
         cleanDescription,
+        cleanAvailability,
         resolvedChannel,
         status,
         technician ? technician.id : null,
@@ -513,10 +527,12 @@ function createTicketService({
       category: classified.category,
       priority: classified.priority,
       description: cleanDescription,
+      availability: cleanAvailability,
       channel: resolvedChannel,
       status,
       assigned_to: technician ? technician.id : null,
       due_at: dueAt,
+      scheduled_for: null,
     };
 
     let techNotification = null;
@@ -548,12 +564,12 @@ function createTicketService({
       );
     }
 
-    const eta = formatEta(dueAt, cfg.demoMode);
+    // Do NOT invent an ETA before the technician commits to a scheduled slot
     const spokenMessage = isSafety
       ? `Emergency Ticket #${ticketId} darj ho gaya hai. ${resident.admin_label || 'Chief Warden'} ko turant alert aur call bhej diya gaya hai. Kripya door rahein.`
       : technician
-        ? `Ticket #${ticketId} ban gaya hai (${classified.category}, ${classified.priority}). Technician ${technician.name} ko assign kiya hai. ETA lagbhag ${eta}.`
-        : `Ticket #${ticketId} ban gaya hai (${classified.category}, ${classified.priority}). Abhi technician assign ho raha hai. ETA lagbhag ${eta}.`;
+        ? `Ticket #${ticketId} ban gaya hai (${classified.category}, ${classified.priority}). Technician ${technician.name} se time pucha ja raha hai, confirm hote hi aapko inform kiya jayega.`
+        : `Ticket #${ticketId} ban gaya hai (${classified.category}, ${classified.priority}). Technician assign karke unse time confirm hone par aapko inform kiya jayega.`;
 
     return {
       ok: true,
@@ -562,7 +578,8 @@ function createTicketService({
       duplicate: false,
       ticket: ticketRecord,
       technician: technician ? { id: technician.id, name: technician.name, category: technician.category } : null,
-      eta,
+      eta: null,
+      scheduled_for: null,
       repeat_fault: repeat.isRepeat,
       escalated_immediately: isSafety,
       kipps_sync: syncRes,
@@ -608,7 +625,7 @@ function createTicketService({
       if (ctx.role === 'technician' && ticket.assigned_to !== ctx.technician.id) {
         return { ok: false, allowed: false, message: 'Yeh ticket aapko assigned nahi hai.' };
       }
-      const eta = formatEta(ticket.due_at, cfg.demoMode);
+      const scheduledLabel = ticket.scheduled_for ? formatIstSlot(ticket.scheduled_for) : null;
       return {
         ok: true,
         allowed: true,
@@ -620,9 +637,12 @@ function createTicketService({
           location: ticket.location,
           technician_name: ticket.technician_name,
           due_at: ticket.due_at,
-          eta,
+          scheduled_for: ticket.scheduled_for || null,
+          availability: ticket.availability || null,
         },
-        message: `Ticket #${ticket.id} (${ticket.category}) ka status '${ticket.status}' hai. ${ticket.technician_name ? `Technician: ${ticket.technician_name}. ` : ''}ETA: ${eta}.`,
+        message: scheduledLabel
+          ? `Ticket #${ticket.id} (${ticket.category}) ka status '${ticket.status}' hai. ${ticket.technician_name || 'Technician'} ${scheduledLabel.day} ${scheduledLabel.time} baje aayenge.`
+          : `Ticket #${ticket.id} (${ticket.category}) ka status '${ticket.status}' hai. ${ticket.technician_name ? `Technician ${ticket.technician_name} se time confirm hona baaki hai.` : 'Technician assign ho raha hai.'}`,
       };
     }
 
@@ -687,9 +707,9 @@ function createTicketService({
     let activeRows = [];
     try {
       activeRows = await db.query(
-        `SELECT id, category, priority, status, zone
+        `SELECT id, category, priority, status, zone, scheduled_for
          FROM tickets
-         WHERE resident_id = ? AND status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated', 'resolved')
+         WHERE resident_id = ? AND status IN ('open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated', 'resolved')
          ORDER BY id DESC`,
         [ticket.resident_id]
       );
@@ -716,6 +736,7 @@ function createTicketService({
         last_ticket_id: String(sourceTicket.id),
         category: sourceTicket.category,
         priority: sourceTicket.priority,
+        ...(sourceTicket.scheduled_for ? { scheduled_for: new Date(sourceTicket.scheduled_for).toISOString() } : {}),
         ...extraFields,
       };
     } else {
@@ -766,9 +787,10 @@ function createTicketService({
 
   /**
    * update_ticket (technician or admin only).
+   * Supports status: 'in_progress', 'scheduled' (requires valid future `scheduled_for` within 7 days), or 'resolved'.
    * Strict ownership check: technician can only update tickets assigned to them.
    */
-  async function updateTicket({ phone, ticketId, status, note = '' }) {
+  async function updateTicket({ phone, ticketId, status, scheduledFor = null, note = '' }) {
     const ctx = await getContext(phone);
     if (!ctx.allowed || (ctx.role !== 'technician' && ctx.role !== 'admin')) {
       return {
@@ -783,8 +805,8 @@ function createTicketService({
       throw new AppError(400, 'Valid ticket_id is required', 'INVALID_TICKET_ID');
     }
     const nextStatus = String(status || '').trim().toLowerCase();
-    if (!['in_progress', 'resolved'].includes(nextStatus)) {
-      throw new AppError(400, "Status must be 'in_progress' or 'resolved'", 'INVALID_STATUS');
+    if (!['in_progress', 'scheduled', 'resolved'].includes(nextStatus)) {
+      throw new AppError(400, "Status must be 'in_progress', 'scheduled', or 'resolved'", 'INVALID_STATUS');
     }
 
     const ticket = await loadTicketFull(id);
@@ -797,26 +819,68 @@ function createTicketService({
 
     const cleanNote = safeText(note, 300);
     const now = new Date();
-    if (nextStatus === 'resolved') {
+    let scheduledDate = null;
+    let scheduledLabel = null;
+    let residentPrompt = null;
+
+    if (nextStatus === 'scheduled') {
+      const check = validateScheduledFor(scheduledFor, now);
+      if (!check.ok) {
+        return {
+          ok: false,
+          allowed: true,
+          code: 'INVALID_SCHEDULED_FOR',
+          message: check.message,
+        };
+      }
+      scheduledDate = check.date;
+      scheduledLabel = formatIstSlot(scheduledDate, now);
+
+      await db.query(
+        "UPDATE tickets SET status = 'scheduled', scheduled_for = ?, scheduled_reminder_sent_at = NULL WHERE id = ?",
+        [scheduledDate, id]
+      );
+      await addTicketEvent(
+        id,
+        'scheduled',
+        `${ctx.role} (${ctx.role === 'technician' ? ctx.technician.name : ctx.user.name}) scheduled visit for ${scheduledLabel.full} IST (${scheduledDate.toISOString()})${cleanNote ? ` - ${cleanNote}` : ''}`
+      );
+    } else if (nextStatus === 'resolved') {
       await db.query(
         "UPDATE tickets SET status = 'resolved', resolved_at = ? WHERE id = ?",
         [now, id]
       );
+      await addTicketEvent(
+        id,
+        'resolved',
+        `${ctx.role} (${ctx.role === 'technician' ? ctx.technician.name : ctx.user.name}): ${cleanNote || nextStatus}`
+      );
     } else {
       await db.query("UPDATE tickets SET status = 'in_progress' WHERE id = ?", [id]);
+      await addTicketEvent(
+        id,
+        'in_progress',
+        `${ctx.role} (${ctx.role === 'technician' ? ctx.technician.name : ctx.user.name}): ${cleanNote || nextStatus}`
+      );
     }
 
-    await addTicketEvent(
-      id,
-      nextStatus === 'resolved' ? 'resolved' : 'in_progress',
-      `${ctx.role} (${ctx.role === 'technician' ? ctx.technician.name : ctx.user.name}): ${cleanNote || nextStatus}`
-    );
-
     const stage = TICKET_STATUS_TO_STAGE[nextStatus];
-    const kippsSyncRes = await syncResidentStageForTicket(ticket, stage);
+    const extraFields = scheduledDate ? { scheduled_for: scheduledDate.toISOString() } : {};
+    const kippsSyncRes = await syncResidentStageForTicket(ticket, stage, [], extraFields);
 
-    let residentPrompt = null;
-    if (nextStatus === 'resolved') {
+    if (nextStatus === 'scheduled') {
+      residentPrompt = await activeChannel.notifyResidentScheduled({
+        ticket: { ...ticket, status: nextStatus, scheduled_for: scheduledDate },
+        resident: { name: ticket.resident_name, phone: ticket.resident_phone },
+        technician: { name: ticket.technician_name || 'Technician', phone: ticket.technician_phone },
+        scheduledLabel,
+      });
+      await addTicketEvent(
+        id,
+        'resident_scheduled_notified',
+        `Informed resident of slot ${scheduledLabel.full} IST via ${activeChannel.name} (${residentPrompt.outcome})`
+      );
+    } else if (nextStatus === 'resolved') {
       residentPrompt = await activeChannel.askResidentConfirmation({
         ticket: { ...ticket, status: nextStatus },
         resident: { name: ticket.resident_name, phone: ticket.resident_phone },
@@ -828,17 +892,22 @@ function createTicketService({
       );
     }
 
+    const spokenMessage = nextStatus === 'scheduled'
+      ? `Ticket #${id} ${scheduledLabel.day} ${scheduledLabel.time} baje ke liye schedule ho gaya hai. Resident ko inform kar diya gaya hai.`
+      : nextStatus === 'resolved'
+        ? `Ticket #${id} resolved mark ho gaya hai. Resident se confirmation liya ja raha hai.`
+        : `Ticket #${id} in progress mark ho gaya hai. Shukriya!`;
+
     return {
       ok: true,
       allowed: true,
       ticket_id: id,
       status: nextStatus,
+      scheduled_for: scheduledDate ? scheduledDate.toISOString() : null,
       stage,
       kipps_sync: kippsSyncRes,
       resident_prompt: residentPrompt,
-      message: nextStatus === 'resolved'
-        ? `Ticket #${id} resolved mark ho gaya hai. Resident se confirmation liya ja raha hai.`
-        : `Ticket #${id} in progress mark ho gaya hai. Shukriya!`,
+      message: spokenMessage,
     };
   }
 
@@ -926,19 +995,20 @@ function createTicketService({
       } else {
         nextStatus = 'reopened';
         await db.query(
-          "UPDATE tickets SET status = 'reopened', reopen_count = ?, resolved_at = NULL WHERE id = ?",
+          "UPDATE tickets SET status = 'reopened', reopen_count = ?, resolved_at = NULL, scheduled_for = NULL, scheduled_reminder_sent_at = NULL WHERE id = ?",
           [nextReopenCount, id]
         );
         await addTicketEvent(id, 'reopened', `Reopened (#${nextReopenCount})${cleanNote ? `: ${cleanNote}` : ''}`);
+        await addTicketEvent(id, 'admin_reopen_notice', `Chief Warden informed of reopen #${nextReopenCount}`);
         if (ticket.technician_phone) {
           techNotify = await activeChannel.notifyTechnicianAssigned({
-            ticket: { ...ticket, status: 'reopened', description: `REOPENED: ${ticket.description}` },
+            ticket: { ...ticket, status: 'reopened', scheduled_for: null, description: `REOPENED: ${ticket.description}` },
             technician: { name: ticket.technician_name, phone: ticket.technician_phone },
             resident: { name: ticket.resident_name, phone: ticket.resident_phone },
           });
           await addTicketEvent(id, 'technician_notified', `Re-notified technician (${techNotify.outcome})`);
         }
-        message = `Ticket #${id} reopen ho gaya hai. Technician ko dobara inform kar diya gaya hai.`;
+        message = `Ticket #${id} reopen ho gaya hai. Technician se dobara time pucha jayega aur ${ticket.admin_label || 'Chief Warden'} ko inform kar diya gaya hai.`;
       }
     } else if (parsedRating !== null) {
       message = `Aapki ${parsedRating}/5 rating Ticket #${id} ke liye save ho gayi hai. Shukriya!`;

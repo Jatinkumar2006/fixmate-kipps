@@ -49,7 +49,8 @@ function createWhatsAppChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
   }
 
   async function notifyTechnicianAssigned({ ticket, technician }) {
-    const message = `Ticket ${ticket.id}, ${ticket.priority}, ${ticket.location}, ${ticket.description}. Reply 'aa raha hu' or 'done'.`;
+    const availText = ticket.availability ? ` Resident availability: ${ticket.availability}.` : '';
+    const message = `Ticket ${ticket.id} (${ticket.priority}): ${ticket.location}, ${ticket.description}.${availText} Aap kab aa sakte hain?`;
     return sendNotification({
       phone: technician.phone,
       message,
@@ -59,7 +60,38 @@ function createWhatsAppChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
         priority: ticket.priority,
         location: ticket.location,
         description: ticket.description,
+        availability: ticket.availability || '',
       },
+      ticketId: ticket.id,
+    });
+  }
+
+  async function notifyResidentScheduled({ ticket, resident, technician, scheduledLabel }) {
+    const day = scheduledLabel?.day || '';
+    const time = scheduledLabel?.time || '';
+    const message = `Ticket ${ticket.id}: ${technician.name} ${day} ${time} baje aapke room par aayenge, kripya room par rahiye.`;
+    return sendNotification({
+      phone: resident.phone,
+      message,
+      templateName: 'fixmate_ticket_scheduled',
+      templateParams: {
+        ticket_id: String(ticket.id),
+        technician_name: technician.name,
+        day,
+        time,
+      },
+      ticketId: ticket.id,
+    });
+  }
+
+  async function sendScheduledReminder({ ticket, technician, scheduledLabel }) {
+    const when = scheduledLabel?.full || 'soon';
+    const message = `Reminder: Ticket ${ticket.id} at ${ticket.location} (${ticket.category}) is scheduled for ${when}.`;
+    return sendNotification({
+      phone: technician.phone,
+      message,
+      templateName: 'fixmate_scheduled_reminder',
+      templateParams: { ticket_id: String(ticket.id), location: ticket.location, when },
       ticketId: ticket.id,
     });
   }
@@ -128,6 +160,8 @@ function createWhatsAppChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     name,
     sendNotification,
     notifyTechnicianAssigned,
+    notifyResidentScheduled,
+    sendScheduledReminder,
     sendReminder,
     notifyEscalation,
     notifyRepeatFault,

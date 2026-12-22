@@ -18,7 +18,7 @@
 const axios = require('axios');
 const { config, isKippsConfigured } = require('../config');
 const { CONTACT_STAGES, ALL_STAGE_TAGS, stageToTag } = require('../utils/rules');
-const { maskPhone } = require('../utils/phone');
+const { maskPhone, normalizePhone } = require('../utils/phone');
 
 const CANONICAL_PREFIXES = Object.freeze({
   none: '',
@@ -289,6 +289,20 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
         mocked: true,
         callId: mockId,
         outcome: 'mock_logged',
+      };
+    }
+
+    // Safety allowlist when MOCK_CALLS=false: only dial explicitly allowlisted E.164 numbers
+    const allowlist = Array.isArray(cfg.outboundAllowlist) ? cfg.outboundAllowlist : [];
+    const normalizedTarget = normalizePhone(phone) || phone;
+    if (!allowlist.includes(normalizedTarget)) {
+      const blockedId = `blocked-call-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+      console.log(`[ALLOWLIST BLOCKED] Outbound call to ${maskPhone(phone)} mock-logged (not in OUTBOUND_ALLOWLIST)`);
+      return {
+        ok: true,
+        mocked: true,
+        callId: blockedId,
+        outcome: 'blocked_not_allowlisted',
       };
     }
 

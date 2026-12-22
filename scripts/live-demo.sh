@@ -63,19 +63,26 @@ curl -sS -X POST "$BASE_URL/api/agent/get_context" \
   -H "x-api-key: $AGENT_API_KEY" \
   -d "{\"phone\":\"$RESIDENT_PHONE\"}"; echo ""
 
-echo -e "\n5) Agent create_ticket (Hinglish: 'room 216 ka fan kharab hai')"
+echo -e "\n5) Agent create_ticket (Hinglish: 'room 216 ka fan kharab hai' + availability)"
 TICKET_RESP=$(curl -sS -X POST "$BASE_URL/api/agent/create_ticket" \
   -H "Content-Type: application/json" \
   -H "x-api-key: $AGENT_API_KEY" \
-  -d "{\"phone\":\"$RESIDENT_PHONE\",\"description\":\"room 216 ka fan kharab hai\"}");
+  -d "{\"phone\":\"$RESIDENT_PHONE\",\"description\":\"room 216 ka fan kharab hai\",\"availability\":\"aaj shaam 5 se 7 baje\"}");
 echo "$TICKET_RESP"
 TICKET_ID=$(echo "$TICKET_RESP" | json_get "ticket.id")
 
-echo -e "\n6) Run scheduler tick (checks overdue reminders / escalations / repeat faults)"
+echo -e "\n6) Run scheduler tick (checks pre-slot / scheduled reminders / escalations / repeat faults)"
 curl -sS -b "$COOKIE_JAR" -X POST "$BASE_URL/api/admin/scheduler/run" \
   -H "Content-Type: application/json" -d '{}'; echo ""
 
 if [[ -n "$TICKET_ID" ]]; then
+  TOMORROW_IST=$(node -e "const d = new Date(Date.now() + 24*60*60*1000); console.log(d.toISOString());")
+  echo -e "\n6b) Technician schedules Ticket #$TICKET_ID for $TOMORROW_IST (stage -> Scheduled + resident notified)"
+  curl -sS -X POST "$BASE_URL/api/agent/update_ticket" \
+    -H "Content-Type: application/json" \
+    -H "x-api-key: $AGENT_API_KEY" \
+    -d "{\"phone\":\"$TECH_PHONE\",\"ticket_id\":$TICKET_ID,\"status\":\"scheduled\",\"scheduled_for\":\"$TOMORROW_IST\",\"note\":\"Bringing capacitor\"}"; echo ""
+
   echo -e "\n7) Technician marks Ticket #$TICKET_ID resolved"
   curl -sS -X POST "$BASE_URL/api/agent/update_ticket" \
     -H "Content-Type: application/json" \

@@ -93,7 +93,7 @@ function createTicketMockDb() {
             admin_phone: state.properties[0].admin_phone,
           }));
       }
-      if (s.includes('FROM tickets') && s.includes('WHERE assigned_to = ?')) {
+      if (s.includes('FROM tickets t LEFT JOIN residents r ON r.id = t.resident_id WHERE t.assigned_to = ?')) {
         return state.tickets.filter((t) => t.assigned_to === params[0] && activeSet.has(t.status));
       }
       if (s.includes('FROM tickets t LEFT JOIN staff s') && s.includes('WHERE t.resident_id = ? AND t.category = ?')) {
@@ -133,11 +133,13 @@ function createTicketMockDb() {
           category: params[4],
           priority: params[5],
           description: params[6],
-          channel: params[7],
-          status: params[8],
-          assigned_to: params[9],
-          due_at: params[10],
-          escalated_at: params[11],
+          availability: params[7],
+          channel: params[8],
+          status: params[9],
+          assigned_to: params[10],
+          due_at: params[11],
+          scheduled_for: null,
+          escalated_at: params[12],
         };
         state.tickets.push(row);
         return { insertId: row.id };

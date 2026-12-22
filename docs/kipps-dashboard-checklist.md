@@ -34,7 +34,7 @@ Replace `<PUBLIC_URL>` with your Cloudflare Tunnel / ngrok / Railway URL, and `<
 - **Name:** `create_ticket`
 - **Method:** `POST`
 - **URL:** `<PUBLIC_URL>/api/agent/create_ticket`
-- **Description:** `Call this when an approved resident reports a new maintenance problem (e.g., broken fan, leaking tap, WiFi down, sparking switch, gas smell). De-duplicates open same-category tickets, assigns a technician, computes ETA, and updates Kipps Contact stage/tags. Always read back the returned ticket number, technician name, and ETA verbatim.`
+- **Description:** `Call this when an approved resident reports a new maintenance problem (e.g., broken fan, leaking tap, WiFi down, sparking switch, gas smell). De-duplicates open same-category tickets, assigns a technician, saves optional resident availability, and updates Kipps Contact stage/tags. NEVER invent an ETA — tell the resident the technician will confirm a time slot.`
 - **Headers:** `x-api-key: <AGENT_API_KEY>`, `Content-Type: application/json`
 - **Parameters:**
 
@@ -43,6 +43,7 @@ Replace `<PUBLIC_URL>` with your Cloudflare Tunnel / ngrok / Railway URL, and `<
 | `phone` | `string` | No | Caller phone number (from `{{phone_number}}` or the `phone` returned by `get_context`). |
 | `identifier` | `string` | No | Optional roll/flat number if phone is `"Unknown"` or empty (demo-only fallback). |
 | `description` | `string` | **Yes** | Short summary of the maintenance problem in the caller's words (max 1000 chars). |
+| `availability` | `string` | No | When the resident is available in the room (max 200 chars, e.g., `"aaj shaam 5-7 baje"`). |
 | `category` | `string` | No | One of: `electrical`, `plumbing`, `wifi`, `carpentry`, `cleaning`, `other`. |
 | `priority` | `string` | No | One of: `normal`, `urgent`, `safety` (use `safety` immediately for sparking, fire, gas smell, shock, flooding near electricity, or lift stuck). |
 | `location` | `string` | No | Specific room/area only if different from the resident's registered room. |
@@ -70,7 +71,7 @@ Replace `<PUBLIC_URL>` with your Cloudflare Tunnel / ngrok / Railway URL, and `<
 - **Name:** `update_ticket`
 - **Method:** `POST`
 - **URL:** `<PUBLIC_URL>/api/agent/update_ticket`
-- **Description:** `Call ONLY when an assigned technician (or Chief Warden/admin) says they are on the way ("aa raha hu" -> status: in_progress) or finished the repair ("done" -> status: resolved). Confirm the ticket number before calling.`
+- **Description:** `Call ONLY when an assigned technician (or Chief Warden/admin) commits to a visit time (status: "scheduled" with required scheduled_for ISO 8601 Asia/Kolkata datetime within 7 days), says they are on the way ("aa raha hu" -> status: "in_progress"), or finished the repair ("done" -> status: "resolved"). Confirm the ticket number before calling.`
 - **Headers:** `x-api-key: <AGENT_API_KEY>`, `Content-Type: application/json`
 - **Parameters:**
 
@@ -78,7 +79,8 @@ Replace `<PUBLIC_URL>` with your Cloudflare Tunnel / ngrok / Railway URL, and `<
 |---|---|---|---|
 | `phone` | `string` | **Yes** | Technician or admin phone number. |
 | `ticket_id` | `integer` | **Yes** | Ticket number to update. |
-| `status` | `string` | **Yes** | Either `in_progress` or `resolved`. |
+| `status` | `string` | **Yes** | One of: `in_progress`, `scheduled`, or `resolved`. |
+| `scheduled_for` | `string` | No *(Required when `status="scheduled"`)* | ISO 8601 date-time in Asia/Kolkata (e.g. `2026-12-23T17:00:00+05:30`); must be in the future and within 7 days. |
 | `note` | `string` | No | Optional brief technician remark (max 300 chars). |
 
 ---

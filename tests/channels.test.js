@@ -52,6 +52,8 @@ test('voice and whatsapp channels share identical interface and respect MOCK_CAL
   for (const method of [
     'sendNotification',
     'notifyTechnicianAssigned',
+    'notifyResidentScheduled',
+    'sendScheduledReminder',
     'sendReminder',
     'notifyEscalation',
     'notifyRepeatFault',
@@ -87,4 +89,44 @@ test('voice and whatsapp channels share identical interface and respect MOCK_CAL
   assert.equal(wLiveRes.mocked, false);
   assert.equal(httpCalls[0].url, 'https://backend.kipps.ai/integrations/external/whatsapp/send-template/');
   assert.equal(httpCalls[0].opts.headers.Authorization, 'fake-key');
+});
+
+test('OUTBOUND_ALLOWLIST blocks non-allowlisted live calls and allows allowlisted numbers', async () => {
+  const httpCalls = [];
+  const http = {
+    async post(url, body, opts) {
+      httpCalls.push({ url, body, opts });
+      return { data: { workflow_id: 'wf-allow-1' } };
+    },
+  };
+  const cfgBlocked = {
+    mockCalls: false,
+    outboundAllowlist: ['+919829000001'],
+    kipps: {
+      baseUrl: 'https://backend.kipps.ai',
+      apiKey: 'fake-key',
+      authPrefix: 'Api-Key',
+      orgId: '',
+      outboundCampaignUuid: 'camp-1',
+    },
+  };
+  const kipps = createKippsClient({ http, cfg: cfgBlocked });
+
+  const blocked = await kipps.triggerOutboundCall({ phone: '+919829999999', message: 'hi' });
+  assert.equal(blocked.ok, true);
+  assert.equal(blocked.mocked, true);
+  assert.equal(blocked.outcome, 'blocked_not_allowlisted');
+  assert.equal(httpCalls.length, 0);
+
+  const allowed = await kipps.triggerOutboundCall({ phone: '+919829000001', message: 'hi' });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.mocked, false);
+  assert.equal(allowed.outcome, 'triggered_via_campaign_webhook');
+  assert.equal(httpCalls.length, 1);
+
+  // Empty allowlist blocks everything
+  const kippsEmpty = createKippsClient({ http, cfg: { ...cfgBlocked, outboundAllowlist: [] } });
+  const blockedEmpty = await kippsEmpty.triggerOutboundCall({ phone: '+919829000001', message: 'hi' });
+  assert.equal(blockedEmpty.outcome, 'blocked_not_allowlisted');
+  assert.equal(httpCalls.length, 1);
 });

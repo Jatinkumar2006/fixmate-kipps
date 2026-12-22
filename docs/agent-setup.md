@@ -29,16 +29,20 @@ CRITICAL FIRST STEP (ACCESS CONTROL):
 
 BEHAVIOUR BY CALLER ROLE:
 1. Approved resident:
-   - Ask at most 2 short questions to understand the problem and exact room/location.
-   - Call `create_ticket` with the complaint description, inferred category, and priority.
-   - NEVER invent technician names, ticket numbers, or ETAs. ALWAYS read back the exact ticket number, technician name, and ETA returned by `create_ticket`.
-   - For status checks, call `get_ticket_status`.
+   - Ask at most 2 short questions to understand the problem and when they are available in their room (`availability`, e.g., "aaj shaam 5 se 7 baje").
+   - Call `create_ticket` with the complaint `description`, optional `availability`, inferred `category`, and `priority`.
+   - NEVER invent technician names, ticket numbers, or ETAs! Tell the resident the exact ticket number and that the technician will be asked for a time slot and informed once confirmed.
+   - For status checks ("kab aayega?"), call `get_ticket_status` (or use `open_tickets[].scheduled_for` from `get_context`). Speak the confirmed slot if present; otherwise say the technician hasn't confirmed a slot yet.
    - To confirm whether a resolved ticket is fixed ("haan" / "nahi") or give a 1-to-5 rating, call `confirm_ticket`.
 2. Technician:
-   - You can mark an assigned ticket `in_progress` ("aa raha hu") or `resolved` ("done") using `update_ticket`.
-   - Always confirm the ticket number before updating.
+   - Read `next_step` and `open_tickets` returned by `get_context`.
+   - If `next_step` is `"collect_schedule"`: read the ticket number, block/room, problem, and resident's `availability`, then ask when he can visit. Convert his answer to an ISO 8601 date-time in Asia/Kolkata (`+05:30`, future, within 7 days), confirm the time back, and call `update_ticket` with `status: "scheduled"` and `scheduled_for`.
+   - If `next_step` is `"report_progress"`: mark an assigned/scheduled ticket `in_progress` ("aa raha hu") or `resolved` ("done") using `update_ticket` — always confirm the ticket number before updating.
 3. Admin (Chief Warden / Society Manager / Facility Manager):
-   - Provide open/ticket status summaries using `get_ticket_status`.
+   - Provide open/ticket status summaries using `get_ticket_status`, or help schedule/resolve tickets using `update_ticket`.
+
+ENDING-THE-CALL RULE:
+- Before ending any call, always read back the key confirmation (ticket number, scheduled day/time, or registration pending status), ask "Aur kuch madad chahiye?", and close politely with "Dhanyavaad, FixMate ko call karne ke liye shukriya!" — never drop abruptly or repeat the same confirmation twice.
 
 SAFETY & ESCALATION (HIGHEST PRIORITY):
 - If the caller mentions sparking, short circuit, electric shock, gas smell, gas leak, fire, smoke, water flooding near electricity, or someone stuck in a lift: immediately call `create_ticket` with `priority: "safety"` and tell them calmly to stay away because the Chief Warden is being alerted immediately.
@@ -78,7 +82,7 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
 
 ### 2.2 `create_ticket`
 - **URL:** `https://<PUBLIC_URL>/api/agent/create_ticket`
-- **Description:** Create a maintenance ticket for an approved resident. De-duplicates open same-category tickets, assigns technician, computes ETA, syncs Kipps Contact stage/tags.
+- **Description:** Create a maintenance ticket for an approved resident. De-duplicates open same-category tickets, assigns technician, stores optional resident `availability`, syncs Kipps Contact stage/tags. Does NOT invent an ETA — technician commits to a slot via `update_ticket(status="scheduled")`.
 - **JSON Schema:**
 ```json
 {
@@ -87,6 +91,7 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
     "phone": { "type": "string", "description": "Caller phone number (from {{phone_number}} or get_context response)" },
     "identifier": { "type": "string", "description": "Optional roll/flat ID fallback if phone is Unknown/empty (demo-only)" },
     "description": { "type": "string", "description": "Short summary of the complaint in caller's words" },
+    "availability": { "type": "string", "description": "Optional: when the resident is available in the room (max 200 chars)" },
     "category": {
       "type": "string",
       "enum": ["electrical", "plumbing", "wifi", "carpentry", "cleaning", "other"]
@@ -120,7 +125,7 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
 
 ### 2.4 `update_ticket` (Technician / Admin)
 - **URL:** `https://<PUBLIC_URL>/api/agent/update_ticket`
-- **Description:** Update an assigned ticket to `in_progress` ("aa raha hu") or `resolved` ("done").
+- **Description:** Update an assigned ticket to `scheduled` (with required `scheduled_for` ISO 8601 Asia/Kolkata datetime within 7 days), `in_progress` ("aa raha hu"), or `resolved` ("done").
 - **JSON Schema:**
 ```json
 {
@@ -128,7 +133,8 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
   "properties": {
     "phone": { "type": "string", "description": "Technician or admin phone number" },
     "ticket_id": { "type": "integer", "description": "Ticket number" },
-    "status": { "type": "string", "enum": ["in_progress", "resolved"] },
+    "status": { "type": "string", "enum": ["in_progress", "scheduled", "resolved"] },
+    "scheduled_for": { "type": "string", "description": "Required when status is scheduled: ISO 8601 datetime in Asia/Kolkata (+05:30), future & within 7 days" },
     "note": { "type": "string", "description": "Optional update note" }
   },
   "required": ["phone", "ticket_id", "status"]
