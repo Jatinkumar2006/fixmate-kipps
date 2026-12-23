@@ -4,6 +4,10 @@
 
 Demo project: **MBM Boys Hostel, Jodhpur** (`Chief Warden` admin role, configurable per property as `Society Manager` / `Facility Manager`).
 
+- **Live Demo (Resident Registration):** https://fixmate-kipps-production.up.railway.app/register
+- **Live Demo (Chief Warden Desk):** https://fixmate-kipps-production.up.railway.app/admin
+- **GitHub Repo:** https://github.com/Jatinkumar2006/fixmate-kipps
+
 ---
 
 ## Problem
@@ -85,13 +89,13 @@ Because Kipps OpenAPI has no native `stage` field on Contacts (`docs/kipps-notes
 - **Update Contact (`PATCH /api/v1/contacts/contacts/{id}/`):** **replaces `tags`** (so `src/services/kipps.js` reads and merges existing tags before patching) and **merges `custom_fields`** using field **names**.
 
 ### 3. Kipps Voicebot Usage
-- **Inbound complaint calls:** Voicebot follows the prompt in [docs/agent-setup.md](file:///d:/fixmate%20project/docs/agent-setup.md) and calls `get_context`, `request_registration` (voice self-registration for unknown callers — creates a **pending** record only, never auto-approves, rate-limited 5/phone/hour), `create_ticket`, `get_ticket_status`, `update_ticket`, `confirm_ticket`, and `escalate_ticket` (all secured with constant-time `x-api-key`).
+- **Inbound complaint calls:** Voicebot follows the prompt in [docs/agent-setup.md](docs/agent-setup.md) and calls `get_context`, `request_registration` (voice self-registration for unknown callers — creates a **pending** record only, never auto-approves, rate-limited 5/phone/hour), `create_ticket`, `get_ticket_status`, `update_ticket`, `set_availability`, `confirm_ticket`, and `escalate_ticket` (all secured with constant-time `x-api-key`).
 - **Outbound technician & Chief Warden calls:** Routed through `src/services/channels/voice.js` → `src/services/outboundGuard.js` → Kipps Contacts upsert + Campaign Workflow Webhook (`POST /campaign/webhook/{campaign_uuid}/inbound/`, or `/{node_id}/inbound/` when `KIPPS_OUTBOUND_NODE_ID` is set). If the webhook returns a `lead_uuid`, FixMate polls `GET /campaign/leads/{uuid}/workflow-status/`; otherwise it honestly records outcome **`requested`**. Safety defaults stay `MOCK_CALLS=true` and `OUTBOUND_ENABLED=false`, enforcing `OUTBOUND_ALLOWLIST`, `CALL_WINDOW_START`/`END` (`08:00`–`21:00` IST, bypassed only for `safety`), `OUTBOUND_DAILY_CAP` (30/day), simultaneous-call lock, and max 3 attempts with ≥ 10-min spacing (even in `DEMO_MODE` when `MOCK_CALLS=false`).
-- **Two Kipps Voicebots:** `FixMate` (inbound) and `FixMate Outbound` (calls out, branching by `next_step`: `collect_schedule`, `visit_check`, `report_progress`, `inform_schedule`, `confirm_resolution`, `escalation_briefing`). See [docs/agent-setup.md](file:///d:/fixmate%20project/docs/agent-setup.md).
+- **Two Kipps Voicebots:** `FixMate` (inbound) and `FixMate Outbound` (calls out, branching by `next_step`: `collect_schedule`, `visit_check`, `report_progress`, `inform_schedule`, `confirm_resolution`, `escalation_briefing`). See [docs/agent-setup.md](docs/agent-setup.md).
 - **Post-call webhook fallback:** If your Kipps Voicebot plan does not support live custom HTTP tool calls, configure `Voicebot.webhook_url` to `POST /api/agent/post_call_webhook` (plain-JSON, idempotent on `call_id` / `room_name`).
 
 ### 4. Channel Note (WhatsApp)
-The builder has no WhatsApp Business account yet (Meta display-name approval takes 24–72h, error `131037`). FixMate keeps WhatsApp fully implemented behind the shared channel adapter ([src/services/channels/whatsapp.js](file:///d:/fixmate%20project/src/services/channels/whatsapp.js)) using Kipps' template-send endpoints (`ACTIVE_CHANNEL=whatsapp`). **Voice is the primary channel.** Confirm with `tech@kipps.ai` that Contacts + Voice agent satisfies the dual-channel rule.
+The builder has no WhatsApp Business account yet (Meta display-name approval takes 24–72h, error `131037`). FixMate keeps WhatsApp fully implemented behind the shared channel adapter ([src/services/channels/whatsapp.js](src/services/channels/whatsapp.js)) using Kipps' template-send endpoints (`ACTIVE_CHANNEL=whatsapp`). **Voice is the primary channel.** Confirm with `tech@kipps.ai` that Contacts + Voice agent satisfies the dual-channel rule.
 
 ---
 
@@ -110,13 +114,18 @@ Open:
 - Chief Warden Dashboard: `http://localhost:3000/admin`
 - Health Check: `http://localhost:3000/health`
 
-Key environment variables (see [.env.example](file:///d:/fixmate%20project/.env.example) for the complete list):
+Key environment variables (see [.env.example](.env.example) for the complete list):
 
 | Variable | Description |
 |---|---|
 | `PORT` / `PUBLIC_URL` | Server port and public base URL used in agent refusal messages |
-| `DEMO_MODE` | `true` shrinks timers (`24h` → `2 min`, rating `24h` → `3 min`, grace → `1 min`) |
-| `MOCK_CALLS` | `true` logs outbound voice/WA dispatches to `call_logs` instead of calling Kipps |
+| `PUBLIC_VOICE_NUMBER` | Optional public voicebot number shown on `/register` (hidden when unset) |
+| `DEMO_MODE` | `true` shrinks timers (`24h` → `2 min`, rating `24h` → `3 min`, grace → `1 min`) and enables **Reset demo tickets** |
+| `MOCK_CALLS` | `true` (default) logs outbound voice/WA dispatches to `call_logs` instead of calling Kipps |
+| `OUTBOUND_ENABLED` | `false` (default) kill switch for live outbound calls |
+| `OUTBOUND_ALLOWLIST` | Comma-separated E.164 numbers permitted when `MOCK_CALLS=false` |
+| `CALL_WINDOW_START` / `CALL_WINDOW_END` | Allowed IST calling hours (default `08:00`–`21:00`; bypassed only for `safety`) |
+| `OUTBOUND_DAILY_CAP` | Max real outbound calls per IST day (default `30`) |
 | `ACTIVE_CHANNEL` | `voice` (default) or `whatsapp` |
 | `KIPPS_API_KEY` | Your Kipps API key (**never commit `.env`**) |
 | `KIPPS_AUTH_PREFIX` | `Authorization` header prefix: **`Api-Key`** (confirmed live; also supports `none`, `Bearer`, `Token`) |
@@ -134,7 +143,7 @@ Key environment variables (see [.env.example](file:///d:/fixmate%20project/.env.
 ```bash
 npm test
 ```
-Runs the full Node built-in test suite (`tests/*.test.js`) covering E.164 normalization, guardian phone blocking, CSV import, registration & approval, `KIPPS_AUTH_PREFIX`, voice/WhatsApp channel adapters, ticket creation/de-dup/workload balancing, safety immediate escalation, repeat-fault alert wording & cooldown, active-ticket Contact stage sync, retry queue, ownership checks, `post_call_webhook` idempotency, scheduler idempotency, and security headers/validation.
+Runs **61/61 passing tests** (`tests/*.test.js`) covering E.164 normalization, guardian phone blocking, privacy-safe masked ID lookup, CSV import, registration & approval, `KIPPS_AUTH_PREFIX`, voice/WhatsApp channel adapters, outbound safety guards (`OUTBOUND_ENABLED`, `OUTBOUND_ALLOWLIST`, calling window with `safety` bypass, daily cap, 3 attempts / 10-min spacing), `cannot_attend` reassignment, `set_availability`, ticket creation/de-dup/workload balancing, safety escalation, repeat-fault alert wording & cooldown, active-ticket Contact stage sync, retry queue, ownership checks, `post_call_webhook` idempotency, scheduler idempotency, audit-ready call logs, CSV formula-injection escaping, static HTML/JS wiring & CSP hygiene, admin demo reset, and security headers/validation.
 
 ### Simulated Replay Demo (`scripts/demo.js`)
 > **Note:** `scripts/demo.js` (and `scripts/demo.sh`) runs an **in-memory simulated replay** with a mock DB and mock Kipps client — no MySQL or real Kipps key required. It is ideal for verifying logic locally.
@@ -155,12 +164,13 @@ BASE_URL=http://localhost:3000 AGENT_API_KEY=your_key bash scripts/live-demo.sh
 ---
 
 ## Documentation Index
-- [docs/kipps-notes.md](file:///d:/fixmate%20project/docs/kipps-notes.md) — OpenAPI recon findings, gaps & fallbacks
-- [docs/agent-setup.md](file:///d:/fixmate%20project/docs/agent-setup.md) — Voicebot system prompt, 6 tool schemas, tunnel setup
-- [docs/test-messages.md](file:///d:/fixmate%20project/docs/test-messages.md) — 15 Hinglish/Hindi/English test utterances
-- [docs/security-notes.md](file:///d:/fixmate%20project/docs/security-notes.md) — Security audit checklist & known limits
-- [docs/demo-script.md](file:///d:/fixmate%20project/docs/demo-script.md) — 5-minute video demo outline
-- [DEPLOY.md](file:///d:/fixmate%20project/DEPLOY.md) — Railway deployment guide (+ [render.yaml](file:///d:/fixmate%20project/render.yaml))
+- [docs/kipps-notes.md](docs/kipps-notes.md) — OpenAPI recon findings, gaps & fallbacks
+- [docs/agent-setup.md](docs/agent-setup.md) — Both Kipps voicebot prompts (`FixMate` & `FixMate Outbound`), 8 tool schemas, changed form rows & tunnel setup
+- [docs/kipps-dashboard-checklist.md](docs/kipps-dashboard-checklist.md) — Copy-paste Kipps API Function form checklist
+- [docs/test-messages.md](docs/test-messages.md) — 15 Hinglish/Hindi/English test utterances
+- [docs/security-notes.md](docs/security-notes.md) — Security audit checklist & known limits
+- [docs/demo-script.md](docs/demo-script.md) — 5-minute video demo outline
+- [DEPLOY.md](DEPLOY.md) — Railway deployment guide (+ [render.yaml](render.yaml))
 
 ## Known Limitations
 - WhatsApp Business channel is implemented behind an adapter (`ACTIVE_CHANNEL=whatsapp`) but disabled for the demo pending Meta display-name approval (error `131037`).
@@ -169,4 +179,4 @@ BASE_URL=http://localhost:3000 AGENT_API_KEY=your_key bash scripts/live-demo.sh
 - Kipps OpenAPI lacks a direct `POST /call` endpoint and native Contact `stage` field; FixMate bridges both cleanly via Campaign Workflow Webhook + `stage` `single_select` custom field + mirrored `stage:` tag.
 
 ## License
-[MIT](file:///d:/fixmate%20project/LICENSE)
+[MIT](LICENSE)
