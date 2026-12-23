@@ -21,6 +21,7 @@ const {
 const { getOutboundStatusSummary } = require('../services/outboundGuard');
 const { getChannel } = require('../services/channels');
 const { formatIstSlot } = require('../utils/rules');
+const { resetDemoTickets } = require('../services/demoReset');
 const kippsSync = require('../services/kippsSync');
 const scheduler = require('../services/scheduler');
 
@@ -772,7 +773,22 @@ router.post('/scheduler/run', async (req, res, next) => {
 router.get('/outbound-status', async (req, res, next) => {
   try {
     const status = await getOutboundStatusSummary({ db, cfg: config });
-    return res.json(status);
+    return res.json({ ...status, demo_mode: Boolean(config.demoMode) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// --- Admin-only demo ticket reset (disabled unless DEMO_MODE=true; requires typed "RESET") ---
+router.post('/demo/reset-tickets', async (req, res, next) => {
+  try {
+    const result = await resetDemoTickets({
+      db,
+      cfg: config,
+      actorId: req.user.id,
+      confirm: typeof req.body?.confirm === 'string' ? req.body.confirm : '',
+    });
+    return res.json(result);
   } catch (err) {
     return next(err);
   }

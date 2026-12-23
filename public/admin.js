@@ -37,6 +37,8 @@
   const tmCallTechBtn = document.getElementById('tm-call-tech-btn');
   const tmCallResidentBtn = document.getElementById('tm-call-resident-btn');
   const tmCallNotice = document.getElementById('tm-call-notice');
+  const resetDemoBtn = document.getElementById('reset-demo-btn');
+  const resetDemoHint = document.getElementById('reset-demo-hint');
 
   let activeTicketId = null;
 
@@ -1146,9 +1148,14 @@
         : (s.mock_calls ? 'Real phone calls: OFF (demo simulation mode)' : 'Real phone calls: PAUSED (safety switch off)');
       outboundBanner.className = s.real_calls_on ? 'alert alert-warn mb-sm' : 'alert alert-info mb-sm';
       outboundBanner.textContent = `${mode} • Approved test numbers: ${s.allowlist_size} • Calls today: ${s.calls_today} / ${s.daily_cap} • Calling hours: ${s.call_window_start}–${s.call_window_end} IST`;
+      resetDemoBtn.disabled = !s.demo_mode;
+      resetDemoHint.textContent = s.demo_mode
+        ? 'DEMO_MODE is ON. Clears only tickets, events, call logs, repeat alerts, and sync queue. Residents, roster, technicians, admins, and audit log stay safe. Approved residents are queued to reset back to Registered in Kipps.'
+        : 'Disabled because DEMO_MODE is OFF. Demo reset is only allowed in demo mode.';
     } catch {
       outboundBanner.className = 'alert alert-warn mb-sm';
       outboundBanner.textContent = 'Phone call status is temporarily unavailable.';
+      resetDemoBtn.disabled = true;
     }
   }
 
@@ -1356,6 +1363,31 @@
     const params = buildAuditFilterParams();
     showAlert(globalAlert, 'info', 'Downloading activity log spreadsheet…');
     window.location.href = `/api/admin/audit-log/export?${params.toString()}`;
+  });
+
+  resetDemoBtn.addEventListener('click', () => {
+    if (resetDemoBtn.disabled) return;
+    openActionModal({
+      title: 'Reset demo tickets?',
+      description: 'Type RESET to delete all tickets, events, call logs, repeat alerts, and sync queue rows. Residents, roster, technicians, users, and audit log are NOT deleted. Every approved resident will be queued to reset back to Registered in Kipps Contacts.',
+      confirmLabel: 'Reset demo tickets',
+      danger: true,
+      askReason: true,
+      defaultReason: '',
+      onConfirm: async (typed) => {
+        if (typed !== 'RESET') {
+          throw new Error('Please type RESET in capitals to confirm.');
+        }
+        await withBusy(resetDemoBtn, 'Resetting…', async () => {
+          const res = await api('/api/admin/demo/reset-tickets', {
+            method: 'POST',
+            body: JSON.stringify({ confirm: typed }),
+          });
+          showAlert(globalAlert, 'success', res.message || 'Demo tickets reset.');
+          await loadAll();
+        });
+      },
+    });
   });
 
   const bulkApproveBtn = document.getElementById('bulk-approve-btn');

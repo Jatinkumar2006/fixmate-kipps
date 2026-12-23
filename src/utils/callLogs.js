@@ -284,7 +284,7 @@ function toCsv(headers, rows) {
 function parseAuditTarget(target) {
   const raw = String(target || '').trim();
   const out = {};
-  const re = /(resident|staff|property|ticket|role|category|reason|inserted|updated|guardian_hashes|kipps|id|roster_match):([^\s]+)/gi;
+  const re = /(resident|staff|property|ticket|role|category|reason|inserted|updated|guardian_hashes|kipps|id|roster_match|tickets|events|calls|repeat_alerts|sync_queue|residents_queued):([^\s]+)/gi;
   let m;
   while ((m = re.exec(raw)) !== null) {
     out[m[1].toLowerCase()] = m[2];
@@ -356,6 +356,8 @@ function formatAuditEntry(row, lookupMaps = {}) {
     if (propId) targetLink = { type: 'property', id: propId, label: propName || `Property #${propId}` };
   } else if (action === 'auth.login') {
     sentence = `${actorLabel} signed in to the portal`;
+  } else if (action === 'demo.reset_tickets') {
+    sentence = `${actorLabel} reset demo tickets (${parsed.tickets || '0'} tickets, ${parsed.events || '0'} events, ${parsed.calls || '0'} calls, ${parsed.repeat_alerts || '0'} repeat alerts cleared; ${parsed.residents_queued || '0'} approved residents queued to reset in Kipps)`;
   } else if (isDelete) {
     // Keep IDs only for deletion entries
     const idLabel = resId ? `resident #${resId}` : staffId ? `technician #${staffId}` : ticketId ? `ticket #${ticketId}` : propId ? `property #${propId}` : 'record';
