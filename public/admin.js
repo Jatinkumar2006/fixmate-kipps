@@ -39,15 +39,110 @@
   const editModal = document.getElementById('edit-modal');
   const editForm = document.getElementById('edit-approve-form');
 
+  const actionModal = document.getElementById('action-modal');
+  const actionTitle = document.getElementById('action-title');
+  const actionDesc = document.getElementById('action-desc');
+  const actionForm = document.getElementById('action-form');
+  const actionReasonWrap = document.getElementById('action-reason-wrap');
+  const actionReasonInput = document.getElementById('action-reason');
+  const actionCancelBtn = document.getElementById('action-cancel-btn');
+  const actionConfirmBtn = document.getElementById('action-confirm-btn');
+
+  const ticketFilterForm = document.getElementById('ticket-filter-form');
+  const residentFilterForm = document.getElementById('resident-filter-form');
+
+  let pendingActionHandler = null;
+
   function showAlert(el, type, msg) {
-    el.className = `alert alert-${type}`;
+    el.className = el === globalAlert ? `alert alert-${type} global-notice` : `alert alert-${type}`;
     el.textContent = msg;
   }
 
   function hideAlert(el) {
-    el.className = 'alert hidden';
+    el.className = el === globalAlert ? 'alert hidden global-notice' : 'alert hidden';
     el.textContent = '';
   }
+
+  async function withBusy(btn, busyLabel, fn) {
+    if (!btn) return fn();
+    const prevText = btn.textContent;
+    const prevDisabled = btn.disabled;
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+    try {
+      return await fn();
+    } finally {
+      btn.disabled = prevDisabled;
+      btn.textContent = prevText;
+    }
+  }
+
+  function friendlyError(err, fallbackAction = 'Please try again in a moment.') {
+    const msg = String(err?.message || '').trim();
+    if (!msg) return `Something went wrong. ${fallbackAction}`;
+    if (/session expired/i.test(msg)) return 'Your session ended. Please sign in again.';
+    if (/failed to fetch|network/i.test(msg)) return 'Could not reach the server. Check your internet connection and click Refresh.';
+    return `${msg}${/[.!?]$/.test(msg) ? '' : '.'}`;
+  }
+
+  function formatSchedulerSummary(res) {
+    if (res && res.skipped) {
+      return 'A follow-up check is already running. Please wait a few seconds and try again.';
+    }
+    const s = (res && res.stats) || {};
+    const phrases = [
+      [Number(s.reminders || 0), 'reminder sent to a technician', 'reminders sent to technicians'],
+      [Number(s.scheduledReminders || 0), 'visit reminder sent', 'visit reminders sent'],
+      [Number(s.escalations || 0), 'ticket passed to the Chief Warden', 'tickets passed to the Chief Warden'],
+      [Number(s.voiceFallbacks || 0), 'follow-up call placed to a silent technician', 'follow-up calls placed to silent technicians'],
+      [Number(s.ratingPrompts || 0), 'rating request sent', 'rating requests sent'],
+      [Number(s.repeatAlerts || 0), 'repeat-problem alert sent', 'repeat-problem alerts sent'],
+      [Number(s.syncRetries || 0), 'contact updated in Kipps', 'contacts updated in Kipps'],
+    ]
+      .filter(([count]) => count > 0)
+      .map(([count, singular, plural]) => `${count} ${count === 1 ? singular : plural}`);
+
+    if (phrases.length === 0) {
+      return 'Follow-up check finished. Nothing needed action right now.';
+    }
+    return `Follow-up check finished: ${phrases.join(', ')}.`;
+  }
+
+  function openActionModal({ title, description, confirmLabel = 'Confirm', danger = false, askReason = false, defaultReason = '', onConfirm }) {
+    actionTitle.textContent = title;
+    actionDesc.textContent = description;
+    actionConfirmBtn.textContent = confirmLabel;
+    actionConfirmBtn.className = danger ? 'btn-danger' : 'go';
+    actionReasonWrap.classList.toggle('hidden', !askReason);
+    actionReasonInput.value = askReason ? defaultReason : '';
+    pendingActionHandler = onConfirm;
+    actionModal.classList.remove('hidden');
+    if (askReason) actionReasonInput.focus();
+  }
+
+  function closeActionModal() {
+    actionModal.classList.add('hidden');
+    pendingActionHandler = null;
+  }
+
+  actionCancelBtn.addEventListener('click', closeActionModal);
+  actionForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const handler = pendingActionHandler;
+    const reason = actionReasonInput.value.trim();
+    if (!handler) {
+      closeActionModal();
+      return;
+    }
+    await withBusy(actionConfirmBtn, 'Working…', async () => {
+      try {
+        await handler(reason);
+        closeActionModal();
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err));
+      }
+    });
+  });
 
   function makePill(text, cls = '') {
     const span = document.createElement('span');
@@ -349,9 +444,9 @@
 
     if (!tickets.length) {
       const p = document.createElement('p');
-      p.textContent = 'No tickets found.';
+      p.textContent = 'No tickets match your current filters. Try clicking Reset to see all tickets.';
       ticketsSlips.appendChild(p);
-      return;
+      return tickets;
     }
 
     const nowMs = Date.now();
@@ -420,6 +515,7 @@
       article.addEventListener('click', () => openTicketModal(t.id));
       ticketsSlips.appendChild(article);
     }
+    return tickets;
   }
 
   function openEditModal(resident) {
@@ -529,13 +625,15 @@
         approveBtn.className = 'go btn-sm';
         approveBtn.textContent = 'Approve';
         approveBtn.addEventListener('click', async () => {
-          try {
-            const res = await api(`/api/admin/residents/${r.id}/approve`, { method: 'POST', body: '{}' });
-            showAlert(globalAlert, 'success', `Approved ${res.name} (Kipps: ${res.kipps_sync_status}).`);
-            await Promise.all([loadDashboard(), loadResidents()]);
-          } catch (err) {
-            showAlert(globalAlert, 'error', err.message);
-          }
+          await withBusy(approveBtn, 'Approving…', async () => {
+            try {
+              const res = await api(`/api/admin/residents/${r.id}/approve`, { method: 'POST', body: '{}' });
+              showAlert(globalAlert, 'success', `${res.name} is now approved and can call FixMate.`);
+              await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
+            } catch (err) {
+              showAlert(globalAlert, 'error', friendlyError(err, 'Please refresh and try approving again.'));
+            }
+          });
         });
         grp.appendChild(approveBtn);
 
@@ -552,19 +650,22 @@
         rejectBtn.type = 'button';
         rejectBtn.className = 'btn-sm';
         rejectBtn.textContent = 'Reject';
-        rejectBtn.addEventListener('click', async () => {
-          const reason = window.prompt('Reason for rejection:', 'Details could not be verified');
-          if (reason === null) return;
-          try {
-            await api(`/api/admin/residents/${r.id}/reject`, {
-              method: 'POST',
-              body: JSON.stringify({ reason }),
-            });
-            showAlert(globalAlert, 'warn', `Rejected ${r.name}.`);
-            await Promise.all([loadDashboard(), loadResidents()]);
-          } catch (err) {
-            showAlert(globalAlert, 'error', err.message);
-          }
+        rejectBtn.addEventListener('click', () => {
+          openActionModal({
+            title: `Reject ${r.name}?`,
+            description: 'They will not be able to raise complaints until approved. Add a short reason for the record.',
+            confirmLabel: 'Reject resident',
+            askReason: true,
+            defaultReason: 'Details could not be verified',
+            onConfirm: async (reason) => {
+              await api(`/api/admin/residents/${r.id}/reject`, {
+                method: 'POST',
+                body: JSON.stringify({ reason }),
+              });
+              showAlert(globalAlert, 'warn', `Rejected ${r.name}. You can approve them later if their details are verified.`);
+              await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
+            },
+          });
         });
         grp.appendChild(rejectBtn);
       }
@@ -574,19 +675,23 @@
         blockBtn.type = 'button';
         blockBtn.className = 'btn-sm btn-danger';
         blockBtn.textContent = 'Block';
-        blockBtn.addEventListener('click', async () => {
-          const reason = window.prompt('Reason for blocking:', 'Policy violation');
-          if (reason === null) return;
-          try {
-            await api(`/api/admin/residents/${r.id}/block`, {
-              method: 'POST',
-              body: JSON.stringify({ reason }),
-            });
-            showAlert(globalAlert, 'error', `Blocked ${r.name}.`);
-            await Promise.all([loadDashboard(), loadResidents()]);
-          } catch (err) {
-            showAlert(globalAlert, 'error', err.message);
-          }
+        blockBtn.addEventListener('click', () => {
+          openActionModal({
+            title: `Block ${r.name}?`,
+            description: 'This stops their phone number from using the FixMate phone agent. Add a short reason for the record.',
+            confirmLabel: 'Block resident',
+            danger: true,
+            askReason: true,
+            defaultReason: 'Policy violation',
+            onConfirm: async (reason) => {
+              await api(`/api/admin/residents/${r.id}/block`, {
+                method: 'POST',
+                body: JSON.stringify({ reason }),
+              });
+              showAlert(globalAlert, 'warn', `Blocked ${r.name}. Their number can no longer raise complaints.`);
+              await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
+            },
+          });
         });
         grp.appendChild(blockBtn);
       }
@@ -620,15 +725,18 @@
       saveBtn.className = 'btn-sm';
       saveBtn.textContent = 'Update phone';
       saveBtn.addEventListener('click', async () => {
-        try {
-          await api(`/api/admin/properties/${p.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ admin_phone: input.value.trim() }),
-          });
-          showAlert(globalAlert, 'success', `Updated escalation phone for ${p.name}.`);
-        } catch (err) {
-          showAlert(globalAlert, 'error', err.message);
-        }
+        await withBusy(saveBtn, 'Saving…', async () => {
+          try {
+            await api(`/api/admin/properties/${p.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ admin_phone: input.value.trim() }),
+            });
+            showAlert(globalAlert, 'success', `Saved new escalation phone for ${p.name}.`);
+            await loadAuditAndCalls();
+          } catch (err) {
+            showAlert(globalAlert, 'error', friendlyError(err, 'Enter a valid 10-digit Indian mobile number and try again.'));
+          }
+        });
       });
       row.appendChild(label);
       row.appendChild(input);
@@ -650,15 +758,18 @@
       toggleBtn.className = s.active ? 'go btn-sm' : 'btn-sm';
       toggleBtn.textContent = s.active ? 'Active' : 'Inactive';
       toggleBtn.addEventListener('click', async () => {
-        try {
-          await api(`/api/admin/staff/${s.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ active: !s.active }),
-          });
-          await loadStaff();
-        } catch (err) {
-          showAlert(globalAlert, 'error', err.message);
-        }
+        await withBusy(toggleBtn, 'Saving…', async () => {
+          try {
+            await api(`/api/admin/staff/${s.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ active: !s.active }),
+            });
+            showAlert(globalAlert, 'success', `${s.name} is now marked ${!s.active ? 'active' : 'inactive'}.`);
+            await Promise.all([loadStaff(), loadAuditAndCalls()]);
+          } catch (err) {
+            showAlert(globalAlert, 'error', friendlyError(err));
+          }
+        });
       });
       tr.appendChild(makeCell(toggleBtn));
       staffTbody.appendChild(tr);
@@ -874,41 +985,87 @@
   loginForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     hideAlert(loginAlert);
-    try {
-      const { user } = await api('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          identifier: document.getElementById('login-identifier').value.trim(),
-          password: document.getElementById('login-password').value,
-        }),
-      });
-      showConsole(user);
-      await loadAll();
-    } catch (err) {
-      showAlert(loginAlert, 'error', err.message);
-    }
+    const submitBtn = loginForm.querySelector('button[type="submit"]');
+    await withBusy(submitBtn, 'Signing in…', async () => {
+      try {
+        const { user } = await api('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            identifier: document.getElementById('login-identifier').value.trim(),
+            password: document.getElementById('login-password').value,
+          }),
+        });
+        showConsole(user);
+        await loadAll();
+        showAlert(globalAlert, 'success', 'Signed in. Everything is up to date.');
+      } catch (err) {
+        showAlert(loginAlert, 'error', friendlyError(err, 'Check your phone/email and password and try again.'));
+      }
+    });
   });
 
   logoutBtn.addEventListener('click', async () => {
-    await api('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
-    showLogin();
+    await withBusy(logoutBtn, 'Signing out…', async () => {
+      await api('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
+      showLogin();
+    });
   });
 
   // Tickets actions
-  document.getElementById('refresh-dashboard-btn').addEventListener('click', () => {
-    loadAll().catch((err) => showAlert(globalAlert, 'error', err.message));
+  const refreshBtn = document.getElementById('refresh-dashboard-btn');
+  const runSchedulerBtn = document.getElementById('run-scheduler-btn');
+  const applyTicketFiltersBtn = document.getElementById('apply-ticket-filters-btn');
+  const ticketResetBtn = document.getElementById('ticket-filter-reset');
+  const applyResFiltersBtn = document.getElementById('apply-filters-btn');
+  const resResetBtn = document.getElementById('resident-filter-reset');
+
+  async function applyTicketFilters() {
+    await withBusy(applyTicketFiltersBtn, 'Filtering…', async () => {
+      try {
+        const list = await loadTickets();
+        const count = Array.isArray(list) ? list.length : 0;
+        showAlert(globalAlert, 'info', count === 1 ? 'Showing 1 matching ticket.' : `Showing ${count} matching tickets.`);
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err, 'Could not filter tickets. Please click Refresh.'));
+      }
+    });
+  }
+
+  refreshBtn.addEventListener('click', async () => {
+    await withBusy(refreshBtn, 'Refreshing…', async () => {
+      try {
+        await loadAll();
+        showAlert(globalAlert, 'success', 'Refreshed. All tickets, residents, and logs are up to date.');
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err, 'Please check your connection and try Refresh again.'));
+      }
+    });
   });
-  document.getElementById('run-scheduler-btn').addEventListener('click', async () => {
-    try {
-      const res = await api('/api/admin/scheduler/run', { method: 'POST', body: '{}' });
-      showAlert(globalAlert, 'info', `Follow-up tick complete: ${JSON.stringify(res.stats || {})}`);
-      await loadAll();
-    } catch (err) {
-      showAlert(globalAlert, 'error', err.message);
-    }
+
+  runSchedulerBtn.addEventListener('click', async () => {
+    await withBusy(runSchedulerBtn, 'Checking…', async () => {
+      try {
+        const res = await api('/api/admin/scheduler/run', { method: 'POST', body: '{}' });
+        showAlert(globalAlert, 'info', formatSchedulerSummary(res));
+        await loadAll();
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err, 'Could not run the follow-up check. Please try again.'));
+      }
+    });
   });
-  document.getElementById('apply-ticket-filters-btn').addEventListener('click', () => {
-    loadTickets().catch((err) => showAlert(globalAlert, 'error', err.message));
+
+  ticketFilterForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await applyTicketFilters();
+  });
+  ['ticket-filter-status', 'ticket-filter-priority', 'ticket-filter-category'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', () => {
+      applyTicketFilters();
+    });
+  });
+  ticketResetBtn.addEventListener('click', async () => {
+    ticketFilterForm.reset();
+    await applyTicketFilters();
   });
   document.getElementById('ticket-filter-search').addEventListener('input', (e) => {
     const q = e.target.value.trim().toLowerCase();
@@ -916,49 +1073,103 @@
       card.hidden = Boolean(q && !card.textContent.toLowerCase().includes(q));
     });
   });
-  document.getElementById('apply-filters-btn').addEventListener('click', () => {
-    loadResidents().catch((err) => showAlert(globalAlert, 'error', err.message));
+
+  async function applyResidentFilters() {
+    await withBusy(applyResFiltersBtn, 'Filtering…', async () => {
+      try {
+        await loadResidents();
+        showAlert(globalAlert, 'info', 'Resident list updated.');
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err, 'Could not load residents. Please click Refresh.'));
+      }
+    });
+  }
+  residentFilterForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await applyResidentFilters();
+  });
+  ['filter-status', 'filter-roster'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', () => {
+      applyResidentFilters();
+    });
+  });
+  resResetBtn.addEventListener('click', async () => {
+    residentFilterForm.reset();
+    await applyResidentFilters();
   });
   document.getElementById('tm-close-btn').addEventListener('click', () => ticketModal.classList.add('hidden'));
 
   // Call & Audit log filters, masking toggle & CSV export
   callsShowPhones.addEventListener('change', () => {
-    loadCallLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+    loadCallLogs().catch((err) => showAlert(globalAlert, 'error', friendlyError(err)));
   });
-  callsFilterForm.addEventListener('submit', (e) => {
+  callsFilterForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    loadCallLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+    const btn = callsFilterForm.querySelector('button[type="submit"]');
+    await withBusy(btn, 'Filtering…', async () => {
+      try {
+        await loadCallLogs();
+        showAlert(globalAlert, 'info', 'Call log updated.');
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err));
+      }
+    });
   });
   document.getElementById('calls-filter-reset').addEventListener('click', () => {
     callsFilterForm.reset();
-    loadCallLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+    loadCallLogs()
+      .then(() => showAlert(globalAlert, 'info', 'Call log filters cleared.'))
+      .catch((err) => showAlert(globalAlert, 'error', friendlyError(err)));
   });
   document.getElementById('calls-export-btn').addEventListener('click', () => {
     const params = buildCallFilterParams();
+    showAlert(globalAlert, 'info', 'Downloading call logs spreadsheet…');
     window.location.href = `/api/admin/call-logs/export?${params.toString()}`;
   });
-  auditFilterForm.addEventListener('submit', (e) => {
+  auditFilterForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    loadAuditLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+    const btn = auditFilterForm.querySelector('button[type="submit"]');
+    await withBusy(btn, 'Filtering…', async () => {
+      try {
+        await loadAuditLogs();
+        showAlert(globalAlert, 'info', 'Activity log updated.');
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err));
+      }
+    });
   });
   document.getElementById('audit-filter-reset').addEventListener('click', () => {
     auditFilterForm.reset();
-    loadAuditLogs().catch((err) => showAlert(globalAlert, 'error', err.message));
+    loadAuditLogs()
+      .then(() => showAlert(globalAlert, 'info', 'Activity log filters cleared.'))
+      .catch((err) => showAlert(globalAlert, 'error', friendlyError(err)));
   });
   document.getElementById('audit-export-btn').addEventListener('click', () => {
     const params = buildAuditFilterParams();
+    showAlert(globalAlert, 'info', 'Downloading activity log spreadsheet…');
     window.location.href = `/api/admin/audit-log/export?${params.toString()}`;
   });
 
-  document.getElementById('bulk-approve-btn').addEventListener('click', async () => {
-    if (!window.confirm('Approve all pending residents verified against official records?')) return;
-    try {
-      const res = await api('/api/admin/residents/bulk-approve', { method: 'POST', body: '{}' });
-      showAlert(globalAlert, 'success', `Bulk approved ${res.approved_count} verified resident(s).`);
-      await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
-    } catch (err) {
-      showAlert(globalAlert, 'error', err.message);
-    }
+  const bulkApproveBtn = document.getElementById('bulk-approve-btn');
+  bulkApproveBtn.addEventListener('click', () => {
+    openActionModal({
+      title: 'Approve all verified residents?',
+      description: 'Every waiting resident whose ID matches official records will be approved and synced to Kipps Contacts.',
+      confirmLabel: 'Approve all',
+      onConfirm: async () => {
+        await withBusy(bulkApproveBtn, 'Approving…', async () => {
+          const res = await api('/api/admin/residents/bulk-approve', { method: 'POST', body: '{}' });
+          showAlert(
+            globalAlert,
+            'success',
+            res.approved_count === 0
+              ? 'No waiting residents matched official records.'
+              : `Approved ${res.approved_count} verified resident${res.approved_count === 1 ? '' : 's'}.`
+          );
+          await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
+        });
+      },
+    });
   });
 
   // Edit & Approve modal
@@ -966,26 +1177,29 @@
   editForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const id = Number(document.getElementById('edit-id').value);
-    try {
-      const res = await api(`/api/admin/residents/${id}/approve`, {
-        method: 'POST',
-        body: JSON.stringify({
-          updates: {
-            name: document.getElementById('edit-name').value.trim(),
-            email: document.getElementById('edit-email').value.trim(),
-            identifier: document.getElementById('edit-identifier').value.trim(),
-            block_or_building: document.getElementById('edit-block').value.trim(),
-            room_or_flat: document.getElementById('edit-room').value.trim(),
-          },
-          send_confirmation: document.getElementById('edit-confirm-call').checked,
-        }),
-      });
-      editModal.classList.add('hidden');
-      showAlert(globalAlert, 'success', `Approved ${res.name} (Kipps: ${res.kipps_sync_status}).`);
-      await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
-    } catch (err) {
-      showAlert(globalAlert, 'error', err.message);
-    }
+    const submitBtn = editForm.querySelector('button[type="submit"]');
+    await withBusy(submitBtn, 'Saving…', async () => {
+      try {
+        const res = await api(`/api/admin/residents/${id}/approve`, {
+          method: 'POST',
+          body: JSON.stringify({
+            updates: {
+              name: document.getElementById('edit-name').value.trim(),
+              email: document.getElementById('edit-email').value.trim(),
+              identifier: document.getElementById('edit-identifier').value.trim(),
+              block_or_building: document.getElementById('edit-block').value.trim(),
+              room_or_flat: document.getElementById('edit-room').value.trim(),
+            },
+            send_confirmation: document.getElementById('edit-confirm-call').checked,
+          }),
+        });
+        editModal.classList.add('hidden');
+        showAlert(globalAlert, 'success', `Saved and approved ${res.name}. They can now call FixMate.`);
+        await Promise.all([loadDashboard(), loadResidents(), loadAuditAndCalls()]);
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err, 'Check the fields and try saving again.'));
+      }
+    });
   });
 
   // CSV Import
@@ -997,49 +1211,56 @@
     if (fileInput.files && fileInput.files[0]) {
       const f = fileInput.files[0];
       if (f.size > 2 * 1024 * 1024) {
-        showAlert(csvResult, 'error', 'CSV file exceeds 2 MB limit.');
+        showAlert(csvResult, 'error', 'This file is larger than 2 MB. Split it into smaller files and try again.');
         return;
       }
       csv = await f.text();
     }
-    try {
-      const s = await api('/api/admin/roster/import', {
-        method: 'POST',
-        body: JSON.stringify({ property_id: Number(csvProperty.value), csv }),
-      });
-      const dropped = s.guardian_columns_dropped?.length
-        ? ` Dropped & hashed guardian columns: ${s.guardian_columns_dropped.join(', ')} (${s.guardian_hashes_stored} hashes stored).`
-        : '';
-      showAlert(
-        csvResult,
-        'success',
-        `Imported ${s.total_rows} rows — inserted: ${s.inserted}, updated: ${s.updated}, skipped: ${s.skipped}.${dropped}`
-      );
-      await loadAuditAndCalls();
-    } catch (err) {
-      showAlert(csvResult, 'error', err.message);
-    }
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    await withBusy(submitBtn, 'Importing…', async () => {
+      try {
+        const s = await api('/api/admin/roster/import', {
+          method: 'POST',
+          body: JSON.stringify({ property_id: Number(csvProperty.value), csv }),
+        });
+        const dropped = s.guardian_columns_dropped?.length
+          ? ` Parent/guardian phone numbers were removed and kept only as protected hashes (${s.guardian_hashes_stored}).`
+          : '';
+        showAlert(
+          csvResult,
+          'success',
+          `Done: read ${s.total_rows} rows — ${s.inserted} added, ${s.updated} updated, ${s.skipped} skipped.${dropped}`
+        );
+        await loadAuditAndCalls();
+      } catch (err) {
+        showAlert(csvResult, 'error', friendlyError(err, 'Check that the first row has id, name, block, and room columns, then try again.'));
+      }
+    });
   });
 
   // Add Technician
   document.getElementById('staff-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    try {
-      await api('/api/admin/staff', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: document.getElementById('staff-name').value.trim(),
-          phone: document.getElementById('staff-phone').value.trim(),
-          category: document.getElementById('staff-category').value,
-          property_id: Number(csvProperty.value || 1),
-        }),
-      });
-      document.getElementById('staff-form').reset();
-      showAlert(globalAlert, 'success', 'Technician added.');
-      await loadStaff();
-    } catch (err) {
-      showAlert(globalAlert, 'error', err.message);
-    }
+    const submitBtn = e.target.querySelector('button[type="submit"]');
+    await withBusy(submitBtn, 'Adding…', async () => {
+      try {
+        const name = document.getElementById('staff-name').value.trim();
+        await api('/api/admin/staff', {
+          method: 'POST',
+          body: JSON.stringify({
+            name,
+            phone: document.getElementById('staff-phone').value.trim(),
+            category: document.getElementById('staff-category').value,
+            property_id: Number(csvProperty.value || 1),
+          }),
+        });
+        document.getElementById('staff-form').reset();
+        showAlert(globalAlert, 'success', `Added technician ${name}.`);
+        await Promise.all([loadStaff(), loadAuditAndCalls()]);
+      } catch (err) {
+        showAlert(globalAlert, 'error', friendlyError(err, 'Enter a name, valid mobile number, and work type, then try again.'));
+      }
+    });
   });
 
   // Check existing session

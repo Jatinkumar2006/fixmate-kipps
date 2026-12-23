@@ -619,9 +619,16 @@ router.get('/tickets', async (req, res, next) => {
       params.push(req.query.category);
     }
     if (req.query.search) {
-      const like = `%${safeText(req.query.search, 80)}%`;
-      where.push('(t.location LIKE ? OR t.description LIKE ? OR r.name LIKE ? OR t.zone LIKE ?)');
-      params.push(like, like, like, like);
+      const cleanSearch = safeText(req.query.search, 80);
+      const like = `%${cleanSearch}%`;
+      const numericId = cleanSearch.replace(/^#/, '');
+      if (/^\d+$/.test(numericId)) {
+        where.push('(t.id = ? OR t.location LIKE ? OR t.description LIKE ? OR r.name LIKE ? OR s.name LIKE ? OR t.zone LIKE ?)');
+        params.push(Number(numericId), like, like, like, like, like);
+      } else {
+        where.push('(t.location LIKE ? OR t.description LIKE ? OR r.name LIKE ? OR s.name LIKE ? OR t.zone LIKE ?)');
+        params.push(like, like, like, like, like);
+      }
     }
 
     const rows = await db.query(
@@ -631,7 +638,7 @@ router.get('/tickets', async (req, res, next) => {
        JOIN residents r ON r.id = t.resident_id
        LEFT JOIN staff s ON s.id = t.assigned_to
        WHERE ${where.join(' AND ')}
-       ORDER BY FIELD(t.status, 'escalated', 'reopened', 'open', 'assigned', 'in_progress', 'resolved', 'closed'),
+       ORDER BY FIELD(t.status, 'escalated', 'reopened', 'open', 'assigned', 'scheduled', 'in_progress', 'resolved', 'closed'),
                 FIELD(t.priority, 'safety', 'urgent', 'normal'),
                 t.created_at DESC
        LIMIT 200`,

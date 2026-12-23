@@ -851,6 +851,17 @@ textarea {
   align-items: center;
 }
 
+button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.global-notice {
+  position: sticky;
+  top: 76px;
+  z-index: 15;
+}
+
 .activity-call {
   border-left: 3px solid var(--acc);
   padding-left: 10px;

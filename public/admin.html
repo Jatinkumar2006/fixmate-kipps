@@ -61,7 +61,7 @@
 
     <div>
       <h1>Chief Warden desk</h1>
-      <div id="global-alert" class="alert hidden" role="alert"></div>
+      <div id="global-alert" class="alert hidden global-notice" role="status" aria-live="polite"></div>
 
       <div class="stats">
         <span class="hot"><b id="stat-late">0</b>late</span>
@@ -84,8 +84,8 @@
           </div>
         </div>
 
-        <div class="row mb-md">
-          <input type="text" id="ticket-filter-search" placeholder="Search room, issue, resident or technician" aria-label="Search tickets" />
+        <form id="ticket-filter-form" class="row mb-md filter-bar">
+          <input type="text" id="ticket-filter-search" placeholder="Search #, room, issue, resident or technician" aria-label="Search tickets" />
           <select id="ticket-filter-status" aria-label="Filter status">
             <option value="">All statuses</option>
             <option value="open">Open</option>
@@ -112,10 +112,11 @@
             <option value="cleaning">cleaning</option>
             <option value="other">other</option>
           </select>
-          <button type="button" id="apply-ticket-filters-btn">Filter</button>
+          <button type="submit" id="apply-ticket-filters-btn">Filter</button>
+          <button type="button" id="ticket-filter-reset">Reset</button>
           <button type="button" id="run-scheduler-btn">Run follow-up</button>
           <button type="button" id="refresh-dashboard-btn" class="go">Refresh</button>
-        </div>
+        </form>
 
         <div id="tickets-slips" class="slips"></div>
       </section>
@@ -127,7 +128,7 @@
           <button type="button" id="bulk-approve-btn" class="go">Approve all roster matches</button>
         </div>
 
-        <div class="row mb-md">
+        <form id="resident-filter-form" class="row mb-md filter-bar">
           <select id="filter-status" aria-label="Filter resident status">
             <option value="">All statuses</option>
             <option value="pending">Pending</option>
@@ -142,8 +143,9 @@
           </select>
           <input type="text" id="filter-block" placeholder="Block / Building" aria-label="Filter block" />
           <input type="text" id="filter-search" placeholder="Search name, ID, phone" aria-label="Search residents" />
-          <button type="button" id="apply-filters-btn">Filter</button>
-        </div>
+          <button type="submit" id="apply-filters-btn">Filter</button>
+          <button type="button" id="resident-filter-reset">Reset</button>
+        </form>
 
         <div class="scroll">
           <table>
@@ -359,6 +361,23 @@
         <div class="modal-actions">
           <button type="button" id="edit-cancel-btn">Cancel</button>
           <button type="submit" class="go">Save &amp; approve</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- On-page Confirm / Reason Modal (replaces native confirm/prompt) -->
+  <div id="action-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="action-title">
+    <div class="modal">
+      <h2 id="action-title">Please confirm</h2>
+      <p id="action-desc"></p>
+      <form id="action-form">
+        <label id="action-reason-wrap" class="hidden" for="action-reason">Reason
+          <input type="text" id="action-reason" maxlength="255" placeholder="Enter a short reason" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="action-cancel-btn">Cancel</button>
+          <button type="submit" id="action-confirm-btn" class="go">Confirm</button>
         </div>
       </form>
     </div>

@@ -105,7 +105,9 @@
       return;
     }
 
+    const prevText = lookupBtn.textContent;
     lookupBtn.disabled = true;
+    lookupBtn.textContent = 'Checking…';
     try {
       const res = await fetch('/api/roster/lookup', {
         method: 'POST',
@@ -138,13 +140,16 @@
       showAlert(rosterStatus, 'error', 'Network error while verifying ID.', 'wide');
     } finally {
       lookupBtn.disabled = false;
+      lookupBtn.textContent = prevText;
     }
   }
 
   async function handleSubmit(e) {
     e.preventDefault();
     hideAlert(formAlert);
+    const prevText = submitBtn.textContent;
     submitBtn.disabled = true;
+    submitBtn.textContent = 'Sending…';
 
     const payload = {
       property_id: Number(propertySelect.value),
