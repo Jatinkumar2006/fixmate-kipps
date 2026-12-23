@@ -64,22 +64,22 @@
       <div id="global-alert" class="alert hidden global-notice" role="status" aria-live="polite"></div>
 
       <div class="stats">
-        <span class="hot"><b id="stat-late">0</b>late</span>
-        <span class="hot"><b id="stat-escalated">0</b>escalated</span>
-        <span><b id="stat-open">0</b>open</span>
-        <span><b id="stat-fixed">0</b>fixed</span>
-        <span class="pending-stat"><b id="stat-pending">0</b>awaiting approval</span>
+        <span class="hot"><b id="stat-late">0</b>Late<small class="stat-help">Past its deadline</small></span>
+        <span class="hot"><b id="stat-escalated">0</b>Escalated<small class="stat-help">Passed to Chief Warden</small></span>
+        <span><b id="stat-open">0</b>Open<small class="stat-help">Still being handled</small></span>
+        <span><b id="stat-fixed">0</b>Fixed<small class="stat-help">Solved or closed</small></span>
+        <span class="pending-stat"><b id="stat-pending">0</b>Awaiting approval<small class="stat-help">New residents to check</small></span>
       </div>
 
       <!-- Tab: Tickets & Alerts -->
       <section id="tab-overview">
         <div class="alerts-split">
           <div class="panel-box">
-            <h2>Escalated tickets</h2>
+            <h2>Needs Chief Warden attention</h2>
             <div id="escalated-list"></div>
           </div>
           <div class="panel-box">
-            <h2>Repeat-fault zones (30 days)</h2>
+            <h2>Repeated problems (last 30 days)</h2>
             <div id="repeat-list"></div>
           </div>
         </div>
@@ -88,29 +88,29 @@
           <input type="text" id="ticket-filter-search" placeholder="Search #, room, issue, resident or technician" aria-label="Search tickets" />
           <select id="ticket-filter-status" aria-label="Filter status">
             <option value="">All statuses</option>
-            <option value="open">Open</option>
-            <option value="assigned">Assigned</option>
-            <option value="scheduled">Scheduled</option>
-            <option value="in_progress">In progress</option>
-            <option value="reopened">Reopened</option>
-            <option value="escalated">Escalated</option>
-            <option value="resolved">Resolved</option>
+            <option value="open">Waiting for technician (open)</option>
+            <option value="assigned">Waiting for technician (assigned)</option>
+            <option value="scheduled">Visit scheduled</option>
+            <option value="in_progress">Being fixed</option>
+            <option value="reopened">Reopened by resident</option>
+            <option value="escalated">Passed to Chief Warden</option>
+            <option value="resolved">Fixed, waiting for resident to confirm</option>
             <option value="closed">Closed</option>
           </select>
           <select id="ticket-filter-priority" aria-label="Filter priority">
             <option value="">All priorities</option>
-            <option value="safety">Safety</option>
+            <option value="safety">Safety risk</option>
             <option value="urgent">Urgent</option>
             <option value="normal">Normal</option>
           </select>
           <select id="ticket-filter-category" aria-label="Filter category">
-            <option value="">All categories</option>
-            <option value="electrical">electrical</option>
-            <option value="plumbing">plumbing</option>
-            <option value="wifi">wifi</option>
-            <option value="carpentry">carpentry</option>
-            <option value="cleaning">cleaning</option>
-            <option value="other">other</option>
+            <option value="">All problem types</option>
+            <option value="electrical">Electrical</option>
+            <option value="plumbing">Plumbing</option>
+            <option value="wifi">Wi-Fi / Internet</option>
+            <option value="carpentry">Carpentry / Furniture</option>
+            <option value="cleaning">Cleaning</option>
+            <option value="other">Other</option>
           </select>
           <button type="submit" id="apply-ticket-filters-btn">Filter</button>
           <button type="button" id="ticket-filter-reset">Reset</button>
@@ -124,25 +124,25 @@
       <!-- Tab: Residents & Approvals -->
       <section id="tab-residents" class="hidden">
         <div class="row mb-md">
-          <h2 class="spacer">Residents &amp; Kipps sync</h2>
-          <button type="button" id="bulk-approve-btn" class="go">Approve all roster matches</button>
+          <h2 class="spacer">Residents &amp; approvals</h2>
+          <button type="button" id="bulk-approve-btn" class="go">Approve all verified matches</button>
         </div>
 
         <form id="resident-filter-form" class="row mb-md filter-bar">
           <select id="filter-status" aria-label="Filter resident status">
-            <option value="">All statuses</option>
-            <option value="pending">Pending</option>
+            <option value="">All approvals</option>
+            <option value="pending">Waiting for approval</option>
             <option value="approved">Approved</option>
             <option value="rejected">Rejected</option>
             <option value="blocked">Blocked</option>
           </select>
           <select id="filter-roster" aria-label="Filter roster match">
-            <option value="">All verification</option>
-            <option value="true">Verified against college data</option>
-            <option value="false">Manual check needed</option>
+            <option value="">All record checks</option>
+            <option value="true">Matched official list</option>
+            <option value="false">Needs manual check</option>
           </select>
-          <input type="text" id="filter-block" placeholder="Block / Building" aria-label="Filter block" />
-          <input type="text" id="filter-search" placeholder="Search name, ID, phone" aria-label="Search residents" />
+          <input type="text" id="filter-block" placeholder="Hostel block or building" aria-label="Filter block" />
+          <input type="text" id="filter-search" placeholder="Search name, roll no, phone" aria-label="Search residents" />
           <button type="submit" id="apply-filters-btn">Filter</button>
           <button type="button" id="resident-filter-reset">Reset</button>
         </form>
@@ -153,8 +153,8 @@
               <tr>
                 <th>Resident</th>
                 <th>ID &amp; Room</th>
-                <th>College record</th>
-                <th>Status &amp; Kipps stage / tags</th>
+                <th>Official record</th>
+                <th>Approval &amp; current stage</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -165,10 +165,11 @@
 
       <!-- Tab: Roster import -->
       <section id="tab-roster" class="hidden">
-        <h2>Import the official roster</h2>
+        <h2>Upload official resident list</h2>
         <p>
-          Needs <code>identifier, name, block, room</code>. <code>zone</code>, <code>department_or_year</code>, and <code>email</code> are optional.
-          Guardian phone columns are dropped and kept only as salted SHA-256 hashes.
+          Upload a spreadsheet (CSV) so students can be matched automatically. Columns needed:
+          <code>identifier, name, block, room</code>. Optional: <code>zone</code>, <code>department_or_year</code>, <code>email</code>.
+          Any parent/guardian phone column is removed right away and never stored in plain text.
         </p>
 
         <div id="csv-result" class="alert hidden" role="status"></div>
@@ -322,11 +323,16 @@
   <div id="ticket-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tm-title">
     <div class="modal">
       <div class="row mb-sm">
-        <h2 id="tm-title" class="spacer">Ticket details</h2>
+        <h2 id="tm-title" class="spacer">Complaint details</h2>
         <button type="button" id="tm-close-btn" class="btn-sm">Close</button>
       </div>
+      <div id="tm-summary" class="alert alert-info mb-sm"></div>
       <div id="tm-meta"></div>
-      <h3 class="mt-md">Activity</h3>
+      <details id="tm-tech-details" class="tech-details mt-sm">
+        <summary>Technical details</summary>
+        <div id="tm-tech-body"></div>
+      </details>
+      <h3 class="mt-md">Activity (events &amp; calls)</h3>
       <ul id="tm-activity" class="timeline"></ul>
     </div>
   </div>

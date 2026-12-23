@@ -47,7 +47,7 @@
             <input type="text" id="identifier" name="identifier" placeholder="Official ID" maxlength="64" required />
             <button type="button" id="lookup-btn">Verify ID</button>
           </span>
-          <small id="roster-hint">Checks only whether your ID exists (shows masked name only).</small>
+          <small id="roster-hint">Checks only whether your ID is on the list (shows your first name and last initial).</small>
         </label>
 
         <div id="roster-status" class="alert hidden wide" role="status"></div>
@@ -71,7 +71,7 @@
 
         <label for="email">Email (optional)
           <input type="email" id="email" name="email" placeholder="name@example.com" maxlength="160" />
-          <small>Synced to your Kipps Contact when approved.</small>
+          <small>Used only for your hostel contact record once approved.</small>
         </label>
 
         <button type="submit" id="submit-btn" class="go wide">Send for approval</button>

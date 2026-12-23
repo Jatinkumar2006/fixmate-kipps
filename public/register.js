@@ -88,7 +88,7 @@
       }
       updateFieldLabels();
     } catch {
-      showAlert(formAlert, 'error', 'Failed to load properties. Please refresh the page.', 'wide');
+      showAlert(formAlert, 'error', 'Could not load hostel list. Please refresh the page and try again.', 'wide');
     }
   }
 
@@ -185,8 +185,8 @@
         ['Location', `${data.block_or_building}, ${data.room_or_flat} (${data.zone})`],
         ['Mobile', data.phone],
         ...(data.email ? [['Email', data.email]] : []),
-        ['Verification', data.roster_match ? 'Verified against college data' : 'Manual check needed'],
-        ['Status', data.status],
+        ['Check result', data.roster_match ? 'Matched official list' : 'Needs Chief Warden check'],
+        ['Status', data.status === 'pending' ? 'Waiting for approval' : data.status],
       ];
       for (const [k, v] of lines) {
         const p = document.createElement('p');

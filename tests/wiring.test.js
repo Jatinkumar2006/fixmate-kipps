@@ -55,6 +55,30 @@ test('admin.js never displays raw JSON from scheduler run', () => {
   assert.match(js, /Follow-up check finished\. Nothing needed action right now\./);
 });
 
+test('plain-English labels, Asia/Kolkata dates, and Technical details exist in /admin', () => {
+  const js = fs.readFileSync(path.join(__dirname, '..', 'public/admin.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public/admin.html'), 'utf8');
+
+  for (const label of [
+    'Waiting for technician',
+    'Visit scheduled',
+    'Being fixed',
+    'Fixed, waiting for resident to confirm',
+    'Reopened by resident',
+    'Passed to Chief Warden',
+    'Safety risk',
+    'Overdue by ',
+    'Due in ',
+    'Asia/Kolkata',
+    'Technical details',
+  ]) {
+    assert.ok(js.includes(label), `public/admin.js must include plain-English text "${label}"`);
+  }
+  for (const help of ['Past its deadline', 'Passed to Chief Warden', 'Still being handled', 'Solved or closed', 'Technical details']) {
+    assert.ok(html.includes(help), `public/admin.html must include "${help}"`);
+  }
+});
+
 function makeReq(server, method, urlPath, headers = {}, body = null) {
   return new Promise((resolve, reject) => {
     const addr = server.address();

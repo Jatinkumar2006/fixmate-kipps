@@ -29,7 +29,9 @@
 
   const ticketModal = document.getElementById('ticket-modal');
   const tmTitle = document.getElementById('tm-title');
+  const tmSummary = document.getElementById('tm-summary');
   const tmMeta = document.getElementById('tm-meta');
+  const tmTechBody = document.getElementById('tm-tech-body');
   const tmActivity = document.getElementById('tm-activity');
 
   const callsShowPhones = document.getElementById('calls-show-phones');
@@ -157,6 +159,113 @@
     if (textOrNode instanceof Node) td.appendChild(textOrNode);
     else td.textContent = textOrNode === null || textOrNode === undefined ? '' : String(textOrNode);
     return td;
+  }
+
+  const STATUS_LABELS = {
+    open: 'Waiting for technician',
+    assigned: 'Waiting for technician',
+    scheduled: 'Visit scheduled',
+    in_progress: 'Being fixed',
+    resolved: 'Fixed, waiting for resident to confirm',
+    closed: 'Closed',
+    reopened: 'Reopened by resident',
+    escalated: 'Passed to Chief Warden',
+  };
+
+  const PRIORITY_LABELS = {
+    normal: 'Normal',
+    urgent: 'Urgent',
+    safety: 'Safety risk',
+  };
+
+  const CATEGORY_LABELS = {
+    electrical: 'Electrical',
+    plumbing: 'Plumbing',
+    wifi: 'Wi-Fi',
+    carpentry: 'Carpentry',
+    cleaning: 'Cleaning',
+    other: 'Other',
+  };
+
+  const STAGE_LABELS = {
+    Registered: 'Approved and ready to call',
+    'New complaint': 'Waiting for technician',
+    Assigned: 'Waiting for technician',
+    Scheduled: 'Visit scheduled',
+    'In progress': 'Being fixed',
+    Resolved: 'Fixed, waiting for resident to confirm',
+    Closed: 'Closed',
+    Reopened: 'Reopened by resident',
+    Escalated: 'Passed to Chief Warden',
+  };
+
+  const CHANNEL_LABELS = {
+    voice: 'by phone',
+    whatsapp: 'on WhatsApp',
+    web: 'on the website',
+  };
+
+  const istFormatter = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  function formatIst(value) {
+    if (!value) return '—';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '—';
+    return istFormatter.format(d);
+  }
+
+  function formatRelativeDue(targetValue, nowMs = Date.now()) {
+    if (!targetValue) return { text: 'No deadline set', exact: '' };
+    const d = new Date(targetValue);
+    if (Number.isNaN(d.getTime())) return { text: 'No deadline set', exact: '' };
+    const exact = `${formatIst(d)} IST`;
+    const diffMin = Math.round((d.getTime() - nowMs) / 60000);
+    const absMin = Math.abs(diffMin);
+    const h = Math.floor(absMin / 60);
+    const m = absMin % 60;
+    const span = h > 0 ? (m > 0 ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
+    if (diffMin < 0) return { text: `Overdue by ${span}`, exact, overdue: true };
+    if (diffMin === 0) return { text: 'Due now', exact, overdue: false };
+    return { text: `Due in ${span}`, exact, overdue: false };
+  }
+
+  function labelStatus(s) { return STATUS_LABELS[s] || String(s || 'Unknown'); }
+  function labelPriority(p) { return PRIORITY_LABELS[p] || String(p || 'Normal'); }
+  function labelCategory(c) { return CATEGORY_LABELS[c] || String(c || 'Other'); }
+  function labelStage(st) { return STAGE_LABELS[st] || String(st || ''); }
+
+  function buildTicketSummary(t) {
+    const issue = String(t.description || `${labelCategory(t.category)} problem`).trim().replace(/\.+$/, '');
+    const where = t.location ? ` in ${t.location}` : '';
+    const who = t.resident_name ? `, reported by ${t.resident_name} ${CHANNEL_LABELS[t.channel] || 'by phone'}` : '';
+    const tech = t.technician_name ? `, assigned to ${t.technician_name}` : ', waiting for a technician';
+    const target = t.scheduled_for || t.due_at;
+    let timing = '';
+    if (t.status === 'closed') {
+      timing = ', now closed';
+    } else if (t.status === 'resolved') {
+      timing = ', fixed and waiting for confirmation';
+    } else if (t.status === 'escalated') {
+      timing = ', passed to the Chief Warden';
+    } else if (target) {
+      const rel = formatRelativeDue(target);
+      timing = rel.overdue ? `, now ${rel.text.toLowerCase()}` : `, ${rel.text.toLowerCase()}`;
+    }
+    return `${issue}${where}${who}${tech}${timing}.`;
+  }
+
+  function makeDateSpan(value) {
+    const span = document.createElement('span');
+    span.textContent = formatIst(value);
+    if (value) span.title = `${new Date(value).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`;
+    return span;
   }
 
   function statusPillClass(status) {
@@ -300,21 +409,24 @@
       const qs = callsShowPhones.checked ? '?show_phones=true' : '';
       const data = await api(`/api/admin/tickets/${ticketId}${qs}`);
       const t = data.ticket;
-      tmTitle.textContent = `Ticket #${t.id} — ${t.category}`;
+      tmTitle.textContent = `Complaint #${t.id} — ${labelCategory(t.category)}`;
+      tmSummary.textContent = buildTicketSummary(t);
 
       tmMeta.textContent = '';
+      const dueTarget = t.scheduled_for || t.due_at;
+      const dueRel = formatRelativeDue(dueTarget);
       const rows = [
-        ['Status', t.status],
-        ['Priority', t.priority],
-        ['Location', `${t.location} (${t.zone})`],
+        ['Status', labelStatus(t.status)],
+        ['Urgency', labelPriority(t.priority)],
+        ['Place', t.location],
         ['Resident', `${t.resident_name} (${callsShowPhones.checked ? t.resident_phone : `••••${String(t.resident_phone || '').replace(/\D/g, '').slice(-4)}`})`],
-        ['Technician', t.technician_name ? `${t.technician_name} (${t.technician_category})` : 'Unassigned'],
-        ['Description', t.description],
-        ...(t.availability ? [['Resident availability', t.availability]] : []),
-        ...(t.scheduled_for ? [['Scheduled visit', new Date(t.scheduled_for).toLocaleString()]] : []),
-        ['Slot deadline (due)', t.due_at ? new Date(t.due_at).toLocaleString() : '-'],
-        ['Reopens', String(t.reopen_count || 0)],
-        ['Rating', t.rating ? `${t.rating}/5` : '-'],
+        ['Technician', t.technician_name ? `${t.technician_name} (${labelCategory(t.technician_category)})` : 'Not assigned yet'],
+        ['Problem', t.description],
+        ...(t.availability ? [['Best time to visit', t.availability]] : []),
+        ...(t.scheduled_for ? [['Scheduled visit', formatIst(t.scheduled_for)]] : []),
+        ...(!['closed', 'resolved'].includes(t.status) && dueTarget ? [['Deadline', `${dueRel.text} (${dueRel.exact})`]] : []),
+        ['Reopened', t.reopen_count ? `${t.reopen_count} time${t.reopen_count === 1 ? '' : 's'}` : 'No'],
+        ['Resident rating', t.rating ? `${t.rating} out of 5` : 'Not rated yet'],
       ];
       for (const [k, v] of rows) {
         const p = document.createElement('p');
@@ -326,11 +438,27 @@
         tmMeta.appendChild(p);
       }
 
+      // Raw/internal fields tucked into collapsed "Technical details"
+      tmTechBody.textContent = '';
+      const techLines = [
+        `Ticket ID: ${t.id}`,
+        `Status code: ${t.status} | Priority code: ${t.priority} | Category code: ${t.category}`,
+        `Zone: ${t.zone || '—'} | Channel: ${t.channel || '—'}`,
+        `Slot deadline (raw): ${t.due_at ? formatIst(t.due_at) + ' IST' : '—'}`,
+        `Scheduled slot (raw): ${t.scheduled_for ? formatIst(t.scheduled_for) + ' IST' : '—'}`,
+      ];
+      for (const line of techLines) {
+        const p = document.createElement('p');
+        p.className = 'muted small-block mono';
+        p.textContent = line;
+        tmTechBody.appendChild(p);
+      }
+
       tmActivity.textContent = '';
       const items = data.activity || [];
       if (!items.length) {
         const li = document.createElement('li');
-        li.textContent = 'No activity recorded yet.';
+        li.textContent = 'No updates recorded for this complaint yet. New calls and technician updates will appear here automatically.';
         tmActivity.appendChild(li);
       } else {
         for (const item of items) {
@@ -346,15 +474,17 @@
           }
           const time = document.createElement('span');
           time.className = 'timeline-time';
-          time.textContent = new Date(item.created_at).toLocaleString();
+          time.textContent = formatIst(item.created_at);
+          time.title = `${new Date(item.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`;
           top.appendChild(time);
           li.appendChild(top);
 
           if (item.kind === 'call') {
             const toLine = document.createElement('div');
             toLine.className = 'timeline-note muted';
-            const who = [item.recipient_role, item.recipient_name, item.phone].filter(Boolean).join(' • ');
-            toLine.textContent = `${item.direction === 'inbound' ? 'From' : 'To'}: ${who || '—'}${item.trigger ? ` (trigger: ${item.trigger})` : ''}`;
+            const roleWord = item.recipient_role === 'admin' ? 'Chief Warden' : item.recipient_role;
+            const who = [roleWord, item.recipient_name, item.phone].filter(Boolean).join(' • ');
+            toLine.textContent = `${item.direction === 'inbound' ? 'From' : 'To'}: ${who || '—'}`;
             li.appendChild(toLine);
             if (item.message_text) {
               li.appendChild(makeExpandableText(item.message_text, 110));
@@ -388,18 +518,18 @@
     const esc = data.escalated_tickets || [];
     if (!esc.length) {
       const p = document.createElement('p');
-      p.textContent = 'No escalated tickets right now.';
+      p.textContent = 'Nothing needs your attention right now. Problems that miss their deadline or are marked as a safety risk appear here.';
       escalatedList.appendChild(p);
     } else {
       for (const t of esc) {
         const div = document.createElement('div');
         div.className = 'alert alert-error alert-item';
         const title = document.createElement('strong');
-        title.textContent = `#${t.id} (${t.priority}) — ${t.location}`;
+        title.textContent = `${labelPriority(t.priority)} — ${t.location}`;
         div.appendChild(title);
         div.appendChild(document.createElement('br'));
         const desc = document.createElement('span');
-        desc.textContent = `${t.category}: ${t.description}`;
+        desc.textContent = `${labelCategory(t.category)}: ${t.description}`;
         div.appendChild(desc);
         div.addEventListener('click', () => openTicketModal(t.id));
         escalatedList.appendChild(div);
@@ -410,18 +540,18 @@
     const reps = data.repeat_faults || [];
     if (!reps.length) {
       const p = document.createElement('p');
-      p.textContent = 'No repeat-fault zones detected.';
+      p.textContent = 'No repeat problems yet. When the same area has 3 or more complaints of the same type in 30 days, it shows up here.';
       repeatList.appendChild(p);
     } else {
       for (const r of reps) {
         const div = document.createElement('div');
         div.className = 'alert alert-warn';
         const title = document.createElement('strong');
-        title.textContent = `${r.zone} — ${r.category}`;
+        title.textContent = `${r.zone} — ${labelCategory(r.category)}`;
         div.appendChild(title);
         div.appendChild(document.createElement('br'));
         const desc = document.createElement('span');
-        desc.textContent = `Repeat fault: ${r.ticket_count} ${r.category} tickets within ${data.window_days || 30} days.`;
+        desc.textContent = `${r.ticket_count} ${labelCategory(r.category).toLowerCase()} complaints in the last ${data.window_days || 30} days. Worth checking for a root cause.`;
         div.appendChild(desc);
         repeatList.appendChild(div);
       }
@@ -474,37 +604,49 @@
 
       const meta = document.createElement('div');
       meta.className = 'slip-meta';
-      meta.appendChild(makePill(t.status, statusPillClass(t.status)));
-      meta.appendChild(makePill(t.priority, priorityPillClass(t.priority)));
-      meta.appendChild(makePill(t.category));
+      meta.appendChild(makePill(labelStatus(t.status), statusPillClass(t.status)));
+      meta.appendChild(makePill(labelPriority(t.priority), priorityPillClass(t.priority)));
+      meta.appendChild(makePill(labelCategory(t.category)));
       body.appendChild(meta);
 
       const info = document.createElement('p');
-      info.appendChild(document.createTextNode(`${t.location} • Tech: ${t.technician_name || 'Unassigned'}`));
+      info.appendChild(document.createTextNode(`${t.location} • Technician: ${t.technician_name || 'Not assigned yet'}`));
       if (t.scheduled_for) {
         info.appendChild(document.createElement('br'));
-        info.appendChild(document.createTextNode(`Scheduled: ${new Date(t.scheduled_for).toLocaleString()}`));
+        const schedSpan = document.createElement('span');
+        schedSpan.textContent = `Visit scheduled: ${formatIst(t.scheduled_for)}`;
+        schedSpan.title = `${new Date(t.scheduled_for).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`;
+        info.appendChild(schedSpan);
       }
       body.appendChild(info);
 
-      const targetDate = t.scheduled_for ? new Date(t.scheduled_for) : (t.due_at ? new Date(t.due_at) : null);
-      const isLate = targetDate && targetDate.getTime() < nowMs && !['resolved', 'closed'].includes(t.status);
-      if (t.status === 'escalated' || isLate) {
+      const targetDate = t.scheduled_for || t.due_at;
+      const rel = formatRelativeDue(targetDate, nowMs);
+      if (t.status === 'escalated' || (rel.overdue && !['resolved', 'closed'].includes(t.status))) {
         const statusLine = document.createElement('div');
         statusLine.className = 'late mb-sm';
-        statusLine.textContent = `${t.status === 'escalated' ? 'Escalated' : 'Late'}, due ${targetDate ? targetDate.toLocaleString() : '-'}`;
+        statusLine.textContent = t.status === 'escalated'
+          ? `Passed to Chief Warden • ${rel.text}`
+          : rel.text;
+        statusLine.title = rel.exact;
         body.appendChild(statusLine);
       } else if (t.status === 'closed' || t.status === 'resolved') {
         const okLine = document.createElement('div');
         okLine.className = 'ok mb-sm';
-        okLine.textContent = t.rating ? `${t.status}, rated ${t.rating}/5` : t.status;
+        okLine.textContent = t.rating ? `${labelStatus(t.status)}, rated ${t.rating} out of 5` : labelStatus(t.status);
         body.appendChild(okLine);
+      } else if (targetDate) {
+        const dueLine = document.createElement('div');
+        dueLine.className = 'muted mb-sm';
+        dueLine.textContent = rel.text;
+        dueLine.title = rel.exact;
+        body.appendChild(dueLine);
       }
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn-sm';
-      btn.textContent = 'View timeline';
+      btn.textContent = 'View full story';
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         openTicketModal(t.id);
@@ -548,7 +690,7 @@
       const td = document.createElement('td');
       td.colSpan = 5;
       td.className = 'muted';
-      td.textContent = 'No matching residents found.';
+      td.textContent = 'No residents match these filters. New requests from the registration page appear here. Click Reset to view everyone.';
       tr.appendChild(td);
       residentsTbody.appendChild(tr);
       return;
@@ -584,34 +726,55 @@
 
       tr.appendChild(
         makeCell(
-          r.roster_match ? 'Verified against college data' : 'Manual check needed',
+          r.roster_match ? 'Matched official list' : 'Needs manual check',
           r.roster_match ? 'ok' : 'warn'
         )
       );
 
       const statusTd = document.createElement('td');
+      const approvalText =
+        r.status === 'approved' ? 'Approved' :
+        r.status === 'pending' ? 'Waiting for approval' :
+        r.status === 'rejected' ? (r.rejection_reason ? `Rejected: ${r.rejection_reason}` : 'Rejected') :
+        (r.rejection_reason ? `Blocked: ${r.rejection_reason}` : 'Blocked');
       const statusCls =
         r.status === 'approved' ? 'pill-ok' :
         r.status === 'pending' ? 'pill-warn' :
         r.status === 'rejected' ? 'pill-warn' : 'pill-bad';
-      statusTd.appendChild(makePill(r.status, statusCls));
+      statusTd.appendChild(makePill(approvalText, statusCls));
       if (r.kipps_stage) {
-        statusTd.appendChild(document.createTextNode(' '));
-        statusTd.appendChild(makePill(`Stage: ${r.kipps_stage}`, 'pill-role'));
+        const stageLine = document.createElement('span');
+        stageLine.className = 'muted small-block';
+        stageLine.textContent = `Current stage: ${labelStage(r.kipps_stage)}`;
+        statusTd.appendChild(stageLine);
       }
-      if ((r.kipps_tags || []).length) {
-        const tagWrap = document.createElement('div');
-        tagWrap.className = 'tag-list';
-        for (const tag of r.kipps_tags) {
-          tagWrap.appendChild(makePill(tag));
+      if ((r.kipps_tags || []).length || r.kipps_contact_id || r.kipps_sync_status) {
+        const det = document.createElement('details');
+        det.className = 'tech-details';
+        const sum = document.createElement('summary');
+        sum.textContent = 'Technical details';
+        det.appendChild(sum);
+        if (r.kipps_contact_id) {
+          const cid = document.createElement('div');
+          cid.className = 'muted small-block mono';
+          cid.textContent = `Kipps ID: ${r.kipps_contact_id}`;
+          det.appendChild(cid);
         }
-        statusTd.appendChild(tagWrap);
-      }
-      if (r.rejection_reason) {
-        const rSmall = document.createElement('span');
-        rSmall.className = 'warn small-block';
-        rSmall.textContent = r.rejection_reason;
-        statusTd.appendChild(rSmall);
+        if (r.kipps_sync_status) {
+          const syn = document.createElement('div');
+          syn.className = 'muted small-block';
+          syn.textContent = `Sync: ${r.kipps_sync_status}`;
+          det.appendChild(syn);
+        }
+        if ((r.kipps_tags || []).length) {
+          const tagWrap = document.createElement('div');
+          tagWrap.className = 'tag-list';
+          for (const tag of r.kipps_tags) {
+            tagWrap.appendChild(makePill(tag));
+          }
+          det.appendChild(tagWrap);
+        }
+        statusTd.appendChild(det);
       }
       tr.appendChild(statusTd);
 
@@ -805,11 +968,11 @@
 
       // Time
       const timeTd = document.createElement('td');
-      timeTd.textContent = new Date(c.created_at).toLocaleString();
+      timeTd.appendChild(makeDateSpan(c.created_at));
       if (c.trigger) {
         const trg = document.createElement('span');
         trg.className = 'muted small-block';
-        trg.textContent = `Trigger: ${c.trigger}`;
+        trg.textContent = `Started by: ${c.trigger}`;
         timeTd.appendChild(trg);
       }
       tr.appendChild(timeTd);
@@ -913,7 +1076,7 @@
 
     for (const l of logs) {
       const tr = document.createElement('tr');
-      tr.appendChild(makeCell(new Date(l.created_at).toLocaleString()));
+      tr.appendChild(makeCell(makeDateSpan(l.created_at)));
 
       const actorTd = document.createElement('td');
       const nameEl = document.createElement('strong');
