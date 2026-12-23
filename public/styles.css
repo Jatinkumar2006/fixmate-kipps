@@ -247,8 +247,14 @@ button.btn-block {
   color: var(--ink);
 }
 
-.voice-callout span {
+.voice-callout span,
+.voice-callout a {
   color: var(--accText);
+  text-decoration: none;
+}
+
+.voice-callout a:hover {
+  text-decoration: underline;
 }
 
 .how {

@@ -64,7 +64,9 @@
       if (!res.ok) return;
       const data = await res.json();
       if (data.public_voice_number) {
-        voiceValue.textContent = data.public_voice_number;
+        const cleanNum = String(data.public_voice_number).trim();
+        voiceValue.textContent = cleanNum;
+        voiceValue.setAttribute('href', `tel:${cleanNum.replace(/[^+\d]/g, '')}`);
         voiceBox.classList.remove('hidden');
       } else {
         voiceBox.classList.add('hidden');
