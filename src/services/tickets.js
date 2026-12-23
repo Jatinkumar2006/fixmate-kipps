@@ -54,8 +54,8 @@ function createTicketService({
   cfg = config,
 } = {}) {
   const kippsSync = syncService || createKippsSyncService({ db, kipps });
-  const activeChannel = channel || getChannel(cfg.activeChannel, { kipps, db });
-  const voiceFallback = getChannel('voice', { kipps, db });
+  const activeChannel = channel || getChannel(cfg.activeChannel, { kipps, db, cfg });
+  const voiceFallback = getChannel('voice', { kipps, db, cfg });
 
   async function addTicketEvent(ticketId, eventType, note = null) {
     await db.query(
@@ -161,13 +161,35 @@ function createTicketService({
     );
     if (admins.length > 0) {
       const admin = admins[0];
+      let escalatedTickets = [];
+      try {
+        escalatedTickets = await db.query(
+          `SELECT t.id, r.block_or_building AS block, r.room_or_flat AS room,
+                  t.location, t.category, t.priority, t.description,
+                  t.scheduled_for, t.reopen_count, t.missed_visit_count,
+                  s.name AS technician_name
+           FROM tickets t
+           LEFT JOIN residents r ON r.id = t.resident_id
+           LEFT JOIN staff s ON s.id = t.assigned_to
+           WHERE t.property_id = ? AND t.status = 'escalated'
+           ORDER BY COALESCE(t.escalated_at, t.created_at) DESC
+           LIMIT 10`,
+          [admin.property_id]
+        );
+      } catch {
+        escalatedTickets = [];
+      }
       return {
         allowed: true,
         role: 'admin',
         status: 'active',
+        next_step: escalatedTickets.length > 0 ? 'escalation_briefing' : 'status_overview',
         phone,
         user: admin,
-        message: `${admin.admin_label || 'Chief Warden'} verified for ${admin.property_name}.`,
+        escalated_tickets: escalatedTickets,
+        message: escalatedTickets.length > 0
+          ? `${admin.admin_label || 'Chief Warden'} verified. ${escalatedTickets.length} escalated ticket(s) need attention.`
+          : `${admin.admin_label || 'Chief Warden'} verified for ${admin.property_name}.`,
       };
     }
 
@@ -193,10 +215,16 @@ function createTicketService({
          LIMIT 10`,
         [tech.id]
       );
+      const nowMs = Date.now();
+      const needsVisitCheck = assigned.some(
+        (t) => ['scheduled', 'in_progress'].includes(t.status) && t.scheduled_for && new Date(t.scheduled_for).getTime() <= nowMs
+      );
       const needsSchedule = assigned.some(
         (t) => ['open', 'assigned', 'reopened'].includes(t.status) && !t.scheduled_for
       );
-      const nextStep = needsSchedule ? 'collect_schedule' : 'report_progress';
+      const nextStep = needsVisitCheck
+        ? 'visit_check'
+        : (needsSchedule ? 'collect_schedule' : 'report_progress');
       return {
         allowed: true,
         role: 'technician',
@@ -263,10 +291,17 @@ function createTicketService({
       [resident.id]
     );
 
+    const hasResolved = openTickets.some((t) => t.status === 'resolved');
+    const hasScheduled = openTickets.some((t) => t.status === 'scheduled');
+    const residentNextStep = hasResolved
+      ? 'confirm_resolution'
+      : (hasScheduled ? 'inform_schedule' : null);
+
     return {
       allowed: true,
       role: 'resident',
       status: 'approved',
+      ...(residentNextStep ? { next_step: residentNextStep } : {}),
       phone,
       resident,
       open_tickets: openTickets,
@@ -278,21 +313,40 @@ function createTicketService({
    * Pick least-loaded active technician matching category in the property.
    * Falls back to 'other' category if none exist in the exact category.
    */
-  async function pickTechnician(propertyId, category) {
+  async function pickTechnician(propertyId, category, { excludeIds = [] } = {}) {
+    const excludeSet = new Set((excludeIds || []).map(Number).filter((n) => n > 0));
+    const preferAllowlist = !cfg.mockCalls && cfg.outboundEnabled && Array.isArray(cfg.outboundAllowlist) && cfg.outboundAllowlist.length > 0;
+    const allowSet = new Set(preferAllowlist ? cfg.outboundAllowlist : []);
+
+    function chooseBest(rows) {
+      const eligible = rows.filter((r) => !excludeSet.has(Number(r.id)));
+      if (!eligible.length) return null;
+      if (preferAllowlist) {
+        eligible.sort((a, b) => {
+          const aAllow = allowSet.has(a.phone) ? 0 : 1;
+          const bAllow = allowSet.has(b.phone) ? 0 : 1;
+          if (aAllow !== bAllow) return aAllow - bAllow;
+          return Number(a.active_count || 0) - Number(b.active_count || 0) || Number(a.id) - Number(b.id);
+        });
+      }
+      return eligible[0];
+    }
+
     const candidates = await db.query(
       `SELECT s.id, s.name, s.phone, s.category,
               COUNT(t.id) AS active_count
        FROM staff s
        LEFT JOIN tickets t
          ON t.assigned_to = s.id
-         AND t.status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated')
+         AND t.status IN ('open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated')
        WHERE s.property_id = ? AND s.active = 1 AND s.category = ?
        GROUP BY s.id, s.name, s.phone, s.category
        ORDER BY active_count ASC, s.id ASC
-       LIMIT 1`,
+       LIMIT 20`,
       [propertyId, category]
     );
-    if (candidates.length > 0) return candidates[0];
+    const best = chooseBest(candidates);
+    if (best) return best;
 
     if (category !== 'other') {
       const fallback = await db.query(
@@ -301,14 +355,14 @@ function createTicketService({
          FROM staff s
          LEFT JOIN tickets t
            ON t.assigned_to = s.id
-           AND t.status IN ('open', 'assigned', 'in_progress', 'reopened', 'escalated')
+           AND t.status IN ('open', 'assigned', 'scheduled', 'in_progress', 'reopened', 'escalated')
          WHERE s.property_id = ? AND s.active = 1 AND s.category = 'other'
          GROUP BY s.id, s.name, s.phone, s.category
          ORDER BY active_count ASC, s.id ASC
-         LIMIT 1`,
+         LIMIT 20`,
         [propertyId]
       );
-      if (fallback.length > 0) return fallback[0];
+      return chooseBest(fallback);
     }
 
     return null;
@@ -806,7 +860,7 @@ function createTicketService({
    * Supports status: 'in_progress', 'scheduled' (requires valid future `scheduled_for` within 7 days), or 'resolved'.
    * Strict ownership check: technician can only update tickets assigned to them.
    */
-  async function updateTicket({ phone, ticketId, status, scheduledFor = null, note = '' }) {
+  async function updateTicket({ phone, ticketId, status = null, scheduledFor = null, cannotAttend = false, note = '' }) {
     const ctx = await getContext(phone);
     if (!ctx.allowed || (ctx.role !== 'technician' && ctx.role !== 'admin')) {
       return {
@@ -820,10 +874,6 @@ function createTicketService({
     if (!Number.isInteger(id) || id <= 0) {
       throw new AppError(400, 'Valid ticket_id is required', 'INVALID_TICKET_ID');
     }
-    const nextStatus = String(status || '').trim().toLowerCase();
-    if (!['in_progress', 'scheduled', 'resolved'].includes(nextStatus)) {
-      throw new AppError(400, "Status must be 'in_progress', 'scheduled', or 'resolved'", 'INVALID_STATUS');
-    }
 
     const ticket = await loadTicketFull(id);
     if (!ticket) {
@@ -834,6 +884,86 @@ function createTicketService({
     }
 
     const cleanNote = safeText(note, 300);
+
+    // Handle technician decline (`cannot_attend: true`) -> reassign or escalate to Chief Warden
+    if (cannotAttend === true) {
+      const declinerName = ctx.role === 'technician' ? ctx.technician.name : (ticket.technician_name || 'Technician');
+      await addTicketEvent(
+        id,
+        'technician_declined',
+        `${declinerName} cannot attend${cleanNote ? `: ${cleanNote}` : ''}`
+      );
+      const nextTech = await pickTechnician(ticket.property_id, ticket.category, {
+        excludeIds: ticket.assigned_to ? [ticket.assigned_to] : [],
+      });
+
+      if (nextTech) {
+        await db.query(
+          "UPDATE tickets SET assigned_to = ?, status = 'assigned', scheduled_for = NULL, reminder_sent_at = NULL, scheduled_reminder_sent_at = NULL WHERE id = ?",
+          [nextTech.id, id]
+        );
+        await addTicketEvent(id, 'reassigned', `Reassigned from ${declinerName} to ${nextTech.name} (${nextTech.category})`);
+        const techNotify = await activeChannel.notifyTechnicianAssigned({
+          ticket: { ...ticket, assigned_to: nextTech.id, status: 'assigned', scheduled_for: null },
+          technician: nextTech,
+          resident: { id: ticket.resident_id, name: ticket.resident_name, phone: ticket.resident_phone },
+          trigger: 'agent',
+        });
+        await addTicketEvent(id, 'technician_notified', `Notified ${nextTech.name} via ${activeChannel.name} (${techNotify.outcome})`);
+        if (ticket.admin_phone) {
+          await voiceFallback.notifyEscalation({
+            ticket: { ...ticket, status: 'assigned' },
+            adminPhone: ticket.admin_phone,
+            adminLabel: ticket.admin_label || 'Chief Warden',
+            summary: `${declinerName} declined Ticket #${id} (${ticket.location}). Reassigned to ${nextTech.name}.`,
+            purpose: 'chief_warden_escalation',
+            trigger: 'agent',
+          });
+        }
+        await syncResidentStageForTicket(ticket, 'Assigned');
+        return {
+          ok: true,
+          allowed: true,
+          ticket_id: id,
+          status: 'assigned',
+          reassigned: true,
+          technician: { id: nextTech.id, name: nextTech.name },
+          message: `Samajh gaya. Ticket #${id} ${nextTech.name} ko reassign kar diya gaya hai aur ${ticket.admin_label || 'Chief Warden'} ko inform kar diya hai.`,
+        };
+      }
+
+      // No replacement technician available -> escalate immediately to Chief Warden
+      await db.query(
+        "UPDATE tickets SET status = 'escalated', escalated_at = ? WHERE id = ?",
+        [new Date(), id]
+      );
+      await addTicketEvent(id, 'escalated', `No replacement technician available after ${declinerName} declined.`);
+      if (ticket.admin_phone) {
+        await voiceFallback.notifyEscalation({
+          ticket: { ...ticket, status: 'escalated' },
+          adminPhone: ticket.admin_phone,
+          adminLabel: ticket.admin_label || 'Chief Warden',
+          summary: `${declinerName} declined Ticket #${id} (${ticket.location}). No other active ${ticket.category} technician available.`,
+          purpose: 'chief_warden_escalation',
+          trigger: 'agent',
+        });
+      }
+      await syncResidentStageForTicket(ticket, 'Escalated', ['escalated']);
+      return {
+        ok: true,
+        allowed: true,
+        ticket_id: id,
+        status: 'escalated',
+        reassigned: false,
+        escalated: true,
+        message: `Koi aur ${ticket.category} technician available nahi tha. Ticket #${id} ${ticket.admin_label || 'Chief Warden'} ko escalate kar diya gaya hai.`,
+      };
+    }
+
+    const nextStatus = String(status || '').trim().toLowerCase();
+    if (!['in_progress', 'scheduled', 'resolved'].includes(nextStatus)) {
+      throw new AppError(400, "Status must be 'in_progress', 'scheduled', or 'resolved'", 'INVALID_STATUS');
+    }
     const now = new Date();
     let scheduledDate = null;
     let scheduledLabel = null;
@@ -1019,12 +1149,13 @@ function createTicketService({
         await addTicketEvent(id, 'reopened', `Reopened (#${nextReopenCount})${cleanNote ? `: ${cleanNote}` : ''}`);
         await addTicketEvent(id, 'admin_reopen_notice', `Chief Warden informed of reopen #${nextReopenCount}`);
         if (ticket.technician_phone) {
-          techNotify = await activeChannel.notifyTechnicianAssigned({
-            ticket: { ...ticket, status: 'reopened', scheduled_for: null, description: `REOPENED: ${ticket.description}` },
-            technician: { name: ticket.technician_name, phone: ticket.technician_phone },
-            resident: { name: ticket.resident_name, phone: ticket.resident_phone },
+          techNotify = await activeChannel.notifyTechnicianReopened({
+            ticket: { ...ticket, status: 'reopened', scheduled_for: null },
+            technician: { id: ticket.assigned_to, name: ticket.technician_name, phone: ticket.technician_phone },
+            resident: { id: ticket.resident_id, name: ticket.resident_name, phone: ticket.resident_phone },
+            trigger: 'agent',
           });
-          await addTicketEvent(id, 'technician_notified', `Re-notified technician (${techNotify.outcome})`);
+          await addTicketEvent(id, 'technician_notified', `Called technician for reopened ticket (${techNotify.outcome})`);
         }
         message = `Ticket #${id} reopen ho gaya hai. Technician se dobara time pucha jayega aur ${ticket.admin_label || 'Chief Warden'} ko inform kar diya gaya hai.`;
       }
@@ -1364,6 +1495,76 @@ function createTicketService({
     };
   }
 
+  /**
+   * set_availability (resident owner or admin).
+   * Lets a resident report when they will be in the room (or why they are unavailable for a scheduled visit).
+   * Clears the old slot and re-notifies the technician to propose a new time.
+   */
+  async function setAvailability({ phone, ticketId, availability = null, notAvailableReason = null }) {
+    const ctx = await getContext(phone);
+    if (!ctx.allowed || (ctx.role !== 'resident' && ctx.role !== 'admin')) {
+      return {
+        ok: false,
+        allowed: false,
+        message: ctx.allowed ? 'Sirf resident ya admin availability update kar sakte hain.' : ctx.message,
+      };
+    }
+
+    const id = Number(ticketId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new AppError(400, 'Valid ticket_id is required', 'INVALID_TICKET_ID');
+    }
+
+    const ticket = await loadTicketFull(id);
+    if (!ticket) {
+      return { ok: false, allowed: true, message: `Ticket #${id} nahi mila.` };
+    }
+    if (ctx.role === 'resident' && ticket.resident_id !== ctx.resident.id) {
+      return { ok: false, allowed: false, message: 'Yeh ticket aapka nahi hai.' };
+    }
+
+    const cleanAvail = safeText(availability, 200);
+    const cleanReason = safeText(notAvailableReason, 200);
+    const combined = cleanAvail && cleanReason
+      ? `${cleanAvail} (note: ${cleanReason})`
+      : (cleanAvail || (cleanReason ? `Not available: ${cleanReason}` : ''));
+    if (!combined) {
+      throw new AppError(400, 'Provide availability or not_available_reason', 'MISSING_AVAILABILITY');
+    }
+
+    await db.query(
+      "UPDATE tickets SET availability = ?, scheduled_for = NULL, scheduled_reminder_sent_at = NULL, status = 'assigned' WHERE id = ?",
+      [combined.slice(0, 200), id]
+    );
+    await addTicketEvent(
+      id,
+      'availability_updated',
+      `Resident updated availability: ${combined.slice(0, 200)}`
+    );
+
+    let techNotify = null;
+    if (ticket.technician_phone) {
+      techNotify = await activeChannel.notifyTechnicianAssigned({
+        ticket: { ...ticket, status: 'assigned', availability: combined.slice(0, 200), scheduled_for: null },
+        technician: { id: ticket.assigned_to, name: ticket.technician_name, phone: ticket.technician_phone },
+        resident: { id: ticket.resident_id, name: ticket.resident_name, phone: ticket.resident_phone },
+        trigger: 'agent',
+      });
+      await addTicketEvent(id, 'technician_notified', `Re-notified ${ticket.technician_name} with new availability (${techNotify.outcome})`);
+    }
+    await syncResidentStageForTicket(ticket, 'Assigned');
+
+    return {
+      ok: true,
+      allowed: true,
+      ticket_id: id,
+      status: 'assigned',
+      availability: combined.slice(0, 200),
+      technician_notification: techNotify,
+      message: `Dhanyavaad. Ticket #${id} ke liye aapki new availability save ho gayi hai. Technician ${ticket.technician_name || ''} se naya time confirm karke aapko bataya jayega.`,
+    };
+  }
+
   return {
     getContext,
     createTicket,
@@ -1371,6 +1572,7 @@ function createTicketService({
     updateTicket,
     confirmTicket,
     escalateTicket,
+    setAvailability,
     handlePostCallWebhook,
     requestRegistration,
     buildTicketHistorySummary,

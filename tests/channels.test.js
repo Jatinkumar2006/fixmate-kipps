@@ -20,8 +20,11 @@ test('voice and whatsapp channels share identical interface and respect MOCK_CAL
   const callLogs = [];
   const db = {
     async query(sql, params) {
-      callLogs.push({ sql, params });
-      return { insertId: callLogs.length };
+      if (String(sql).includes('INSERT INTO call_logs')) {
+        callLogs.push({ sql, params });
+        return { insertId: callLogs.length };
+      }
+      return [];
     },
   };
   const httpCalls = [];
@@ -94,13 +97,16 @@ test('voice and whatsapp channels share identical interface and respect MOCK_CAL
 test('OUTBOUND_ALLOWLIST blocks non-allowlisted live calls and allows allowlisted numbers', async () => {
   const httpCalls = [];
   const http = {
+    async get() { return { data: { results: [] } }; },
     async post(url, body, opts) {
       httpCalls.push({ url, body, opts });
       return { data: { workflow_id: 'wf-allow-1' } };
     },
+    async patch() { return { data: {} }; },
   };
   const cfgBlocked = {
     mockCalls: false,
+    outboundEnabled: true,
     outboundAllowlist: ['+919829000001'],
     kipps: {
       baseUrl: 'https://backend.kipps.ai',
@@ -121,12 +127,12 @@ test('OUTBOUND_ALLOWLIST blocks non-allowlisted live calls and allows allowliste
   const allowed = await kipps.triggerOutboundCall({ phone: '+919829000001', message: 'hi' });
   assert.equal(allowed.ok, true);
   assert.equal(allowed.mocked, false);
-  assert.equal(allowed.outcome, 'triggered_via_campaign_webhook');
-  assert.equal(httpCalls.length, 1);
+  assert.equal(allowed.outcome, 'requested');
+  assert.ok(httpCalls.some((c) => c.url.includes('/campaign/webhook/camp-1/inbound/')));
 
   // Empty allowlist blocks everything
   const kippsEmpty = createKippsClient({ http, cfg: { ...cfgBlocked, outboundAllowlist: [] } });
   const blockedEmpty = await kippsEmpty.triggerOutboundCall({ phone: '+919829000001', message: 'hi' });
   assert.equal(blockedEmpty.outcome, 'blocked_not_allowlisted');
-  assert.equal(httpCalls.length, 1);
+  assert.equal(httpCalls.filter((c) => c.url.includes('/campaign/webhook/')).length, 1);
 });

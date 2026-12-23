@@ -26,7 +26,11 @@ const config = {
     toBool(process.env.DEMO_MODE, false)
   ),
   mockCalls: toBool(process.env.MOCK_CALLS, true),
+  outboundEnabled: toBool(process.env.OUTBOUND_ENABLED, false),
   outboundAllowlist: parseAllowlist(process.env.OUTBOUND_ALLOWLIST),
+  callWindowStart: (process.env.CALL_WINDOW_START || '08:00').trim(),
+  callWindowEnd: (process.env.CALL_WINDOW_END || '21:00').trim(),
+  outboundDailyCap: Math.max(0, Number(process.env.OUTBOUND_DAILY_CAP) || 30),
   activeChannel: (process.env.ACTIVE_CHANNEL || 'voice').toLowerCase(),
 
   db: {
@@ -57,7 +61,9 @@ const config = {
     authPrefix: (process.env.KIPPS_AUTH_PREFIX ?? process.env.KIPPS_AUTH_SCHEME ?? 'none').trim(),
     orgId: (process.env.KIPPS_ORG_ID || '').trim(),
     voicebotId: (process.env.KIPPS_VOICEBOT_ID || '').trim(),
+    outboundVoicebotId: (process.env.KIPPS_OUTBOUND_VOICEBOT_ID || '').trim(),
     outboundCampaignUuid: (process.env.KIPPS_OUTBOUND_CAMPAIGN_UUID || '').trim(),
+    outboundNodeId: (process.env.KIPPS_OUTBOUND_NODE_ID || '').trim(),
     whatsappAgentUuid: (process.env.KIPPS_WHATSAPP_AGENT_UUID || '').trim(),
     whatsappNumber: (process.env.KIPPS_WHATSAPP_NUMBER || '').trim(),
   },

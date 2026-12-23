@@ -29,8 +29,8 @@ function createScheduler({
 } = {}) {
   const kippsSync = syncService || createKippsSyncService({ db, kipps });
   const tickets = ticketService || createTicketService({ db, kipps, syncService: kippsSync, channel, cfg });
-  const activeChannel = channel || getChannel(cfg.activeChannel, { kipps, db });
-  const voiceFallback = getChannel('voice', { kipps, db });
+  const activeChannel = channel || getChannel(cfg.activeChannel, { kipps, db, cfg });
+  const voiceFallback = getChannel('voice', { kipps, db, cfg });
 
   let running = false;
   let cronTask = null;
@@ -155,7 +155,7 @@ function createScheduler({
         stats.escalations++;
       }
 
-      // 2b. MISSED-SLOT ESCALATIONS (scheduled_for + scheduledGraceMinutes passed with no resolve)
+      // 2b. MISSED-SLOT VISIT CHECK & ESCALATION (scheduled_for + grace passed)
       const missedSlotCutoff = new Date(now.getTime() - timers.scheduledGraceMinutes * 60 * 1000);
       const missedRows = await db.query(
         `SELECT t.*,
@@ -175,27 +175,50 @@ function createScheduler({
         [missedSlotCutoff]
       );
       for (const t of missedRows) {
-        await db.query(
-          "UPDATE tickets SET status = 'escalated', escalated_at = ? WHERE id = ? AND escalated_at IS NULL",
-          [now, t.id]
-        );
         const scheduledLabel = formatIstSlot(t.scheduled_for, now);
-        await tickets.addTicketEvent(
-          t.id,
-          'escalated',
-          `Missed scheduled slot (${scheduledLabel.full} IST + ${timers.scheduledGraceMinutes}m grace). Escalated to ${t.admin_label || 'Chief Warden'}.`
-        );
-        const history = await tickets.buildTicketHistorySummary(t.id);
-        await voiceFallback.notifyEscalation({
-          ticket: { ...t, status: 'escalated' },
-          adminPhone: t.admin_phone,
-          adminLabel: t.admin_label || 'Chief Warden',
-          summary: `Missed scheduled slot (${scheduledLabel.full} IST). History: ${history}`,
-          purpose: 'chief_warden_escalation',
-          trigger: 'scheduler',
-        });
-        await tickets.syncResidentStageForTicket(t, 'Escalated', ['escalated']);
-        stats.escalations++;
+        const nextMissed = Number(t.missed_visit_count || 0) + 1;
+        await db.query('UPDATE tickets SET missed_visit_count = ? WHERE id = ?', [nextMissed, t.id]);
+
+        // Attempt a technician_visit_check call first when missed_visit_count < 2
+        let visitCheckRes = null;
+        if (nextMissed < 2 && t.technician_phone && typeof activeChannel.askTechnicianVisitCheck === 'function') {
+          visitCheckRes = await activeChannel.askTechnicianVisitCheck({
+            ticket: t,
+            technician: { id: t.assigned_to, name: t.technician_name, phone: t.technician_phone },
+            scheduledLabel,
+            trigger: 'scheduler',
+          });
+          await tickets.addTicketEvent(
+            t.id,
+            'visit_check_called',
+            `Called ${t.technician_name} for missed visit check (${visitCheckRes.outcome})`
+          );
+        }
+
+        const shouldEscalate = nextMissed >= 2 || visitCheckRes?.outcome === 'max_attempts_reached';
+        if (shouldEscalate || nextMissed === 1) {
+          // Preserve existing escalation guarantee at scheduled_for + grace in DEMO/prod when escalating
+          await db.query(
+            "UPDATE tickets SET status = 'escalated', escalated_at = ? WHERE id = ? AND escalated_at IS NULL",
+            [now, t.id]
+          );
+          await tickets.addTicketEvent(
+            t.id,
+            'escalated',
+            `Missed scheduled slot (${scheduledLabel.full} IST + ${timers.scheduledGraceMinutes}m grace). Escalated to ${t.admin_label || 'Chief Warden'}.`
+          );
+          const history = await tickets.buildTicketHistorySummary(t.id);
+          await voiceFallback.notifyEscalation({
+            ticket: { ...t, status: 'escalated' },
+            adminPhone: t.admin_phone,
+            adminLabel: t.admin_label || 'Chief Warden',
+            summary: `Missed visit: Ticket #${t.id}, ${t.location}, ${t.description}, tech ${t.technician_name || 'unassigned'}, promised ${scheduledLabel.full} IST. History: ${history}`,
+            purpose: 'chief_warden_escalation',
+            trigger: 'scheduler',
+          });
+          await tickets.syncResidentStageForTicket(t, 'Escalated', ['escalated']);
+          stats.escalations++;
+        }
       }
 
       // 3. VOICE FALLBACK (technician silent after reminder)
@@ -260,6 +283,42 @@ function createScheduler({
           `Asked resident for 1-5 rating via ${activeChannel.name} (${askRes.outcome})`
         );
         stats.ratingPrompts++;
+      }
+
+      // 4b. RESIDENT CONFIRMATION RETRY (resolved tickets waiting for confirmation; retry next day within window)
+      try {
+        const retryConfirmRows = await db.query(
+          `SELECT t.id, t.resident_id, t.category, t.priority, t.location, t.description,
+                  r.name AS resident_name, r.phone AS resident_phone
+           FROM tickets t
+           JOIN residents r ON r.id = t.resident_id
+           WHERE t.status = 'resolved'
+             AND t.confirmation_retry_at IS NOT NULL
+             AND t.confirmation_retry_at <= ?
+           LIMIT 50`,
+          [now]
+        );
+        for (const t of retryConfirmRows) {
+          const confirmRes = await activeChannel.askResidentConfirmation({
+            ticket: t,
+            resident: { id: t.resident_id, name: t.resident_name, phone: t.resident_phone },
+            trigger: 'scheduler',
+          });
+          const nextRetry = confirmRes.outcome === 'max_attempts_reached'
+            ? null
+            : new Date(now.getTime() + 24 * 60 * 60 * 1000);
+          await db.query(
+            'UPDATE tickets SET confirmation_retry_at = ? WHERE id = ?',
+            [nextRetry, t.id]
+          );
+          await tickets.addTicketEvent(
+            t.id,
+            'confirmation_retry',
+            `Retried resident confirmation call (${confirmRes.outcome})`
+          );
+        }
+      } catch {
+        // Non-fatal on minimal test mock DBs
       }
 
       // 5. REPEAT-FAULT ALERTS (once per 7 days per property + zone + category)

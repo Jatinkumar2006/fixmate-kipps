@@ -12,11 +12,15 @@ const {
   CALL_PURPOSES,
   RECIPIENT_ROLES,
   PURPOSE_LABELS,
+  humanizeOutcome,
   formatCallLogRow,
   formatAuditEntry,
   parseAuditTarget,
   toCsv,
 } = require('../utils/callLogs');
+const { getOutboundStatusSummary } = require('../services/outboundGuard');
+const { getChannel } = require('../services/channels');
+const { formatIstSlot } = require('../utils/rules');
 const kippsSync = require('../services/kippsSync');
 const scheduler = require('../services/scheduler');
 
@@ -84,7 +88,7 @@ async function queryCallLogs(query = {}, defaultLimit = 200) {
     `SELECT cl.id, cl.ticket_id, cl.phone, cl.direction, cl.kipps_call_id, cl.outcome,
             cl.purpose, cl.recipient_role, cl.recipient_name, cl.recipient_id,
             cl.resident_id, cl.message_text, cl.category, cl.location,
-            cl.complaint_snapshot, cl.\`trigger\`, cl.created_at,
+            cl.complaint_snapshot, cl.\`trigger\`, cl.attempt_no, cl.call_status, cl.deferred_until, cl.created_at,
             COALESCE(r.name, rt.name) AS resident_name
      FROM call_logs cl
      LEFT JOIN residents r ON r.id = cl.resident_id
@@ -681,7 +685,7 @@ router.get('/tickets/:id', async (req, res, next) => {
       `SELECT cl.id, cl.ticket_id, cl.phone, cl.direction, cl.kipps_call_id, cl.outcome,
               cl.purpose, cl.recipient_role, cl.recipient_name, cl.recipient_id,
               cl.resident_id, cl.message_text, cl.category, cl.location,
-              cl.complaint_snapshot, cl.\`trigger\`, cl.created_at,
+              cl.complaint_snapshot, cl.\`trigger\`, cl.attempt_no, cl.call_status, cl.deferred_until, cl.created_at,
               COALESCE(r.name, ?) AS resident_name
        FROM call_logs cl
        LEFT JOIN residents r ON r.id = cl.resident_id
@@ -713,6 +717,8 @@ router.get('/tickets/:id', async (req, res, next) => {
         phone: c.phone,
         outcome_label: c.outcome_label,
         outcome_tone: c.outcome_tone,
+        attempt_no: c.attempt_no || null,
+        call_status: c.call_status || c.outcome || null,
         message_text: c.message_text,
         trigger: c.trigger,
       })),
@@ -757,6 +763,106 @@ router.post('/scheduler/run', async (req, res, next) => {
   try {
     const result = await scheduler.runTick(new Date());
     return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// --- Outbound calling status banner (never exposes allowlist phone numbers) ---
+router.get('/outbound-status', async (req, res, next) => {
+  try {
+    const status = await getOutboundStatusSummary({ db, cfg: config });
+    return res.json(status);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// --- Manual call trigger from ticket detail modal (honors ALL safety guards) ---
+router.post('/tickets/:id/call', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw new AppError(400, 'Invalid ticket id');
+    const target = String(req.body?.target || '').trim().toLowerCase();
+    if (!['technician', 'resident'].includes(target)) {
+      throw new AppError(400, "target must be 'technician' or 'resident'");
+    }
+
+    const rows = await db.query(
+      `SELECT t.*, r.name AS resident_name, r.phone AS resident_phone,
+              s.name AS technician_name, s.phone AS technician_phone
+       FROM tickets t
+       JOIN residents r ON r.id = t.resident_id
+       LEFT JOIN staff s ON s.id = t.assigned_to
+       WHERE t.id = ?
+       LIMIT 1`,
+      [id]
+    );
+    if (!rows.length) throw new AppError(404, 'Ticket not found');
+    const ticket = rows[0];
+    const voice = getChannel('voice', { db, cfg: config });
+
+    let callRes;
+    if (target === 'technician') {
+      if (!ticket.technician_phone) throw new AppError(400, 'No technician is assigned to this complaint yet.');
+      callRes = await voice.notifyTechnicianAssigned({
+        ticket,
+        technician: { id: ticket.assigned_to, name: ticket.technician_name, phone: ticket.technician_phone },
+        resident: { id: ticket.resident_id, name: ticket.resident_name, phone: ticket.resident_phone },
+        trigger: 'admin',
+      });
+    } else {
+      if (ticket.status === 'resolved') {
+        callRes = await voice.askResidentConfirmation({
+          ticket,
+          resident: { id: ticket.resident_id, name: ticket.resident_name, phone: ticket.resident_phone },
+          trigger: 'admin',
+        });
+      } else if (ticket.status === 'scheduled' && ticket.scheduled_for) {
+        callRes = await voice.notifyResidentScheduled({
+          ticket,
+          resident: { id: ticket.resident_id, name: ticket.resident_name, phone: ticket.resident_phone },
+          technician: { id: ticket.assigned_to, name: ticket.technician_name || 'Technician', phone: ticket.technician_phone },
+          scheduledLabel: formatIstSlot(ticket.scheduled_for),
+          trigger: 'admin',
+        });
+      } else {
+        callRes = await voice.sendNotification({
+          phone: ticket.resident_phone,
+          recipientName: ticket.resident_name,
+          recipientRole: 'resident',
+          recipientId: ticket.resident_id,
+          residentId: ticket.resident_id,
+          purpose: 'other',
+          priority: ticket.priority || 'normal',
+          category: ticket.category,
+          location: ticket.location,
+          complaintSnapshot: ticket.description,
+          trigger: 'admin',
+          ticketId: ticket.id,
+          message: `Namaste ${ticket.resident_name}. Ticket ${ticket.id} (${ticket.category}) par update dene ke liye call kiya ja raha hai.`,
+        });
+      }
+    }
+
+    await db.query(
+      'INSERT INTO ticket_events (ticket_id, event_type, note) VALUES (?, ?, ?)',
+      [id, 'manual_call', `Chief Warden requested call to ${target} (${callRes.outcome})`]
+    );
+    await writeAuditLog(db, {
+      actorId: req.user.id,
+      action: 'ticket.manual_call',
+      target: `ticket:${id} target:${target} outcome:${callRes.outcome}`,
+    });
+
+    const oc = humanizeOutcome(callRes.outcome);
+    return res.json({
+      ok: Boolean(callRes.ok || callRes.mocked),
+      outcome: callRes.outcome,
+      outcome_label: oc.label,
+      attempt_no: callRes.attemptNo || null,
+      message: `Call to ${target}: ${oc.label}.`,
+    });
   } catch (err) {
     return next(err);
   }

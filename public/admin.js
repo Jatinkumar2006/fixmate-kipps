@@ -4,6 +4,7 @@
   const loginForm = document.getElementById('login-form');
   const loginAlert = document.getElementById('login-alert');
   const globalAlert = document.getElementById('global-alert');
+  const outboundBanner = document.getElementById('outbound-banner');
   const rolePill = document.getElementById('role-pill');
   const logoutBtn = document.getElementById('logout-btn');
   const pendingTopBtn = document.getElementById('pending-top-btn');
@@ -33,6 +34,11 @@
   const tmMeta = document.getElementById('tm-meta');
   const tmTechBody = document.getElementById('tm-tech-body');
   const tmActivity = document.getElementById('tm-activity');
+  const tmCallTechBtn = document.getElementById('tm-call-tech-btn');
+  const tmCallResidentBtn = document.getElementById('tm-call-resident-btn');
+  const tmCallNotice = document.getElementById('tm-call-notice');
+
+  let activeTicketId = null;
 
   const callsShowPhones = document.getElementById('calls-show-phones');
   const callsFilterForm = document.getElementById('calls-filter-form');
@@ -404,11 +410,14 @@
     return details;
   }
 
-  async function openTicketModal(ticketId) {
+  async function openTicketModal(ticketId, { keepCallNotice = false } = {}) {
     try {
       const qs = callsShowPhones.checked ? '?show_phones=true' : '';
       const data = await api(`/api/admin/tickets/${ticketId}${qs}`);
       const t = data.ticket;
+      activeTicketId = t.id;
+      if (!keepCallNotice) hideAlert(tmCallNotice);
+      tmCallTechBtn.disabled = !t.technician_name;
       tmTitle.textContent = `Complaint #${t.id} — ${labelCategory(t.category)}`;
       tmSummary.textContent = buildTicketSummary(t);
 
@@ -469,6 +478,9 @@
           if (item.kind === 'call') {
             top.appendChild(makePill(`Call • ${item.title}`, 'pill-info'));
             top.appendChild(makePill(item.outcome_label || 'Unknown', outcomePillClass(item.outcome_tone)));
+            if (item.attempt_no) {
+              top.appendChild(makePill(`Attempt ${item.attempt_no}`));
+            }
           } else {
             top.appendChild(makePill(item.title, 'pill-role'));
           }
@@ -1126,8 +1138,22 @@
     await Promise.all([loadAuditLogs(), loadCallLogs()]);
   }
 
+  async function loadOutboundStatus() {
+    try {
+      const s = await api('/api/admin/outbound-status');
+      const mode = s.real_calls_on
+        ? 'Real phone calls: ON'
+        : (s.mock_calls ? 'Real phone calls: OFF (demo simulation mode)' : 'Real phone calls: PAUSED (safety switch off)');
+      outboundBanner.className = s.real_calls_on ? 'alert alert-warn mb-sm' : 'alert alert-info mb-sm';
+      outboundBanner.textContent = `${mode} • Approved test numbers: ${s.allowlist_size} • Calls today: ${s.calls_today} / ${s.daily_cap} • Calling hours: ${s.call_window_start}–${s.call_window_end} IST`;
+    } catch {
+      outboundBanner.className = 'alert alert-warn mb-sm';
+      outboundBanner.textContent = 'Phone call status is temporarily unavailable.';
+    }
+  }
+
   async function loadAll() {
-    await Promise.all([loadDashboard(), loadTickets(), loadResidents(), loadProperties(), loadStaff(), loadAuditAndCalls()]);
+    await Promise.all([loadOutboundStatus(), loadDashboard(), loadTickets(), loadResidents(), loadProperties(), loadStaff(), loadAuditAndCalls()]);
   }
 
   // Navigation & Tabs
@@ -1261,6 +1287,25 @@
     await applyResidentFilters();
   });
   document.getElementById('tm-close-btn').addEventListener('click', () => ticketModal.classList.add('hidden'));
+
+  async function triggerManualTicketCall(target, btn) {
+    if (!activeTicketId) return;
+    hideAlert(tmCallNotice);
+    await withBusy(btn, 'Calling…', async () => {
+      try {
+        const res = await api(`/api/admin/tickets/${activeTicketId}/call`, {
+          method: 'POST',
+          body: JSON.stringify({ target }),
+        });
+        showAlert(tmCallNotice, res.ok ? 'success' : 'warn', res.message || `Result: ${res.outcome_label}`);
+        await Promise.all([openTicketModal(activeTicketId, { keepCallNotice: true }), loadOutboundStatus(), loadAuditAndCalls()]);
+      } catch (err) {
+        showAlert(tmCallNotice, 'error', friendlyError(err, 'Could not place the call. Check calling rules and try again.'));
+      }
+    });
+  }
+  tmCallTechBtn.addEventListener('click', () => triggerManualTicketCall('technician', tmCallTechBtn));
+  tmCallResidentBtn.addEventListener('click', () => triggerManualTicketCall('resident', tmCallResidentBtn));
 
   // Call & Audit log filters, masking toggle & CSV export
   callsShowPhones.addEventListener('change', () => {

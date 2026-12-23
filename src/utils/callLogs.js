@@ -7,6 +7,8 @@
 const CALL_PURPOSES = Object.freeze([
   'technician_assignment',
   'technician_reminder',
+  'technician_visit_check',
+  'technician_reopen',
   'technician_voice_fallback',
   'chief_warden_escalation',
   'safety_alert',
@@ -24,6 +26,8 @@ const CALL_TRIGGERS = Object.freeze(['scheduler', 'agent', 'admin', 'system']);
 const PURPOSE_LABELS = Object.freeze({
   technician_assignment: 'Job assigned to technician',
   technician_reminder: 'Overdue reminder to technician',
+  technician_visit_check: 'Visit check: did technician arrive?',
+  technician_reopen: 'Reopened job sent back to technician',
   technician_voice_fallback: 'Voice follow-up (technician silent)',
   chief_warden_escalation: 'Escalated to Chief Warden',
   safety_alert: 'Emergency safety alert',
@@ -69,11 +73,38 @@ function humanizeOutcome(outcome) {
   if (base === 'mock_logged') {
     return { label: `${prefix}Simulated (demo mode)`, tone: 'info' };
   }
+  if (base === 'requested') {
+    return { label: `${prefix}Call requested`, tone: 'info' };
+  }
+  if (base === 'answered') {
+    return { label: `${prefix}Answered`, tone: 'ok' };
+  }
+  if (base === 'no_answer' || base === 'no answer') {
+    return { label: `${prefix}No answer`, tone: 'warn' };
+  }
   if (base === 'triggered_via_campaign_webhook' || base === 'sent' || base === 'queued') {
     return { label: `${prefix}Sent`, tone: 'ok' };
   }
   if (base === 'received') {
     return { label: `${prefix}Inbound received`, tone: 'ok' };
+  }
+  if (base === 'outbound_disabled') {
+    return { label: `${prefix}Paused (outbound calls off)`, tone: 'warn' };
+  }
+  if (base === 'deferred_outside_window') {
+    return { label: `${prefix}Waiting for calling hours`, tone: 'warn' };
+  }
+  if (base === 'daily_cap_reached') {
+    return { label: `${prefix}Paused (daily limit reached)`, tone: 'warn' };
+  }
+  if (base === 'max_attempts_reached') {
+    return { label: `${prefix}Stopped (max 3 attempts)`, tone: 'warn' };
+  }
+  if (base === 'cooldown_active') {
+    return { label: `${prefix}Waiting before retry`, tone: 'warn' };
+  }
+  if (base === 'busy_same_number') {
+    return { label: `${prefix}Skipped (call already in progress)`, tone: 'warn' };
   }
   if (base === 'blocked_not_allowlisted') {
     return { label: `${prefix}Blocked (not on allowlist)`, tone: 'warn' };
@@ -140,6 +171,11 @@ function buildCallMeta(meta = {}) {
     location: meta.location ? redactSecrets(meta.location, 120) : null,
     complaint_snapshot: redactSecrets(meta.complaintSnapshot ?? meta.complaint_snapshot, 300),
     trigger: normalizeTrigger(meta.trigger),
+    attempt_no: toPosIntOrNull(meta.attemptNo ?? meta.attempt_no),
+    call_status: meta.callStatus ?? meta.call_status
+      ? String(meta.callStatus ?? meta.call_status).trim().slice(0, 40)
+      : null,
+    deferred_until: meta.deferredUntil ?? meta.deferred_until ?? null,
   };
 }
 
@@ -154,8 +190,9 @@ async function insertCallLog(db, meta = {}) {
       `INSERT INTO call_logs
         (ticket_id, phone, direction, kipps_call_id, outcome,
          purpose, recipient_role, recipient_name, recipient_id, resident_id,
-         message_text, category, location, complaint_snapshot, \`trigger\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         message_text, category, location, complaint_snapshot, \`trigger\`,
+         attempt_no, call_status, deferred_until)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         row.ticket_id,
         row.phone,
@@ -172,17 +209,47 @@ async function insertCallLog(db, meta = {}) {
         row.location,
         row.complaint_snapshot,
         row.trigger,
+        row.attempt_no,
+        row.call_status || row.outcome,
+        row.deferred_until,
       ]
     );
   } catch {
-    // Fallback for lightweight unit-test mocks or pre-migration tables
     try {
       await db.query(
-        'INSERT INTO call_logs (ticket_id, phone, direction, kipps_call_id, outcome) VALUES (?, ?, ?, ?, ?)',
-        [row.ticket_id, row.phone, row.direction, row.kipps_call_id, row.outcome]
+        `INSERT INTO call_logs
+          (ticket_id, phone, direction, kipps_call_id, outcome,
+           purpose, recipient_role, recipient_name, recipient_id, resident_id,
+           message_text, category, location, complaint_snapshot, \`trigger\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          row.ticket_id,
+          row.phone,
+          row.direction,
+          row.kipps_call_id,
+          row.outcome,
+          row.purpose,
+          row.recipient_role,
+          row.recipient_name,
+          row.recipient_id,
+          row.resident_id,
+          row.message_text,
+          row.category,
+          row.location,
+          row.complaint_snapshot,
+          row.trigger,
+        ]
       );
     } catch {
-      // Never break ticket flow if call_logs insert fails
+      // Fallback for lightweight unit-test mocks or pre-migration tables
+      try {
+        await db.query(
+          'INSERT INTO call_logs (ticket_id, phone, direction, kipps_call_id, outcome) VALUES (?, ?, ?, ?, ?)',
+          [row.ticket_id, row.phone, row.direction, row.kipps_call_id, row.outcome]
+        );
+      } catch {
+        // Never break ticket flow if call_logs insert fails
+      }
     }
   }
 }
@@ -339,6 +406,9 @@ function formatCallLogRow(row, { showFullPhone = false } = {}) {
     location: row.location || null,
     complaint_snapshot: row.complaint_snapshot || null,
     trigger: row.trigger || null,
+    attempt_no: row.attempt_no || null,
+    call_status: row.call_status || row.outcome || null,
+    deferred_until: row.deferred_until || null,
     created_at: row.created_at,
   };
 }

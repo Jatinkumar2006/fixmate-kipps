@@ -6,11 +6,13 @@
  * (real outbound calls go through POST /campaign/webhook/{campaign_uuid}/inbound/).
  */
 
+const { config } = require('../../config');
 const defaultKipps = require('../kipps');
 const defaultDb = require('../../db');
 const { insertCallLog } = require('../../utils/callLogs');
+const { evaluateOutboundGuard } = require('../outboundGuard');
 
-function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
+function createVoiceChannel({ kipps = defaultKipps, db = defaultDb, cfg = config } = {}) {
   const name = 'voice';
 
   async function sendNotification({
@@ -20,6 +22,7 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     recipientId = null,
     residentId = null,
     purpose = 'other',
+    priority = 'normal',
     category = null,
     location = null,
     complaintSnapshot = null,
@@ -28,18 +31,76 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     context = {},
     ticketId = null,
   }) {
-    const res = await kipps.triggerOutboundCall({
+    const guard = await evaluateOutboundGuard({
+      db,
+      cfg,
       phone,
-      name: recipientName,
-      message,
-      context: { ...context, channel: name },
+      ticketId,
+      purpose,
+      priority,
     });
+
+    if (!guard.allowed) {
+      await insertCallLog(db, {
+        ticketId,
+        phone,
+        direction: 'outbound',
+        callId: null,
+        outcome: guard.outcome,
+        callStatus: guard.outcome,
+        purpose,
+        recipientRole,
+        recipientName,
+        recipientId,
+        residentId,
+        messageText: message,
+        category,
+        location,
+        complaintSnapshot,
+        trigger,
+        attemptNo: guard.attemptNo,
+        deferredUntil: guard.deferredUntil,
+      });
+      return {
+        ok: false,
+        mocked: Boolean(guard.mocked),
+        blocked: true,
+        channel: name,
+        externalId: null,
+        outcome: guard.outcome,
+        callStatus: guard.outcome,
+        attemptNo: guard.attemptNo,
+        deferredUntil: guard.deferredUntil,
+      };
+    }
+
+    let res;
+    try {
+      res = await kipps.triggerOutboundCall({
+        phone,
+        name: recipientName,
+        message,
+        context: { ...context, channel: name, purpose, attempt_no: guard.attemptNo },
+        contactFields: {
+          role: recipientRole,
+          ...(category ? { category } : {}),
+          ...(location ? { location } : {}),
+          ...(ticketId ? { last_ticket_id: String(ticketId) } : {}),
+        },
+      });
+    } finally {
+      guard.release();
+    }
+
+    const finalOutcome = res.outcome || 'requested';
+    const finalStatus = res.callStatus || finalOutcome;
     await insertCallLog(db, {
       ticketId,
       phone,
       direction: 'outbound',
       callId: res.callId,
-      outcome: res.outcome,
+      outcome: finalOutcome,
+      callStatus: finalStatus,
       purpose,
       recipientRole,
       recipientName,
@@ -50,13 +111,16 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
       location,
       complaintSnapshot,
       trigger,
+      attemptNo: guard.attemptNo,
     });
     return {
       ok: Boolean(res.ok),
       mocked: Boolean(res.mocked),
       channel: name,
       externalId: res.callId || null,
-      outcome: res.outcome,
+      outcome: finalOutcome,
+      callStatus: finalStatus,
+      attemptNo: guard.attemptNo,
     };
   }
 
@@ -175,6 +239,7 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
       recipientRole: 'admin',
       residentId: ticket?.resident_id || null,
       purpose,
+      priority: ticket?.priority || (purpose === 'safety_alert' ? 'safety' : 'urgent'),
       category: ticket?.category || null,
       location: ticket?.location || null,
       complaintSnapshot: ticket?.description || summary || null,
@@ -251,6 +316,47 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
+  async function askTechnicianVisitCheck({ ticket, technician, scheduledLabel, trigger = 'scheduler' }) {
+    const when = scheduledLabel?.full || 'promised time';
+    const message = `Ticket ${ticket.id} (${ticket.location}): aapka ${when} ka visit time nikal gaya hai. Kripya batayein kaam hua, chal raha hai, ya attend nahi kar pa rahe?`;
+    return sendNotification({
+      phone: technician.phone,
+      recipientName: technician.name,
+      recipientRole: 'technician',
+      recipientId: technician.id || ticket.assigned_to || null,
+      residentId: ticket.resident_id || null,
+      purpose: 'technician_visit_check',
+      priority: ticket.priority || 'normal',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
+      message,
+      ticketId: ticket.id,
+      context: { event: 'technician_visit_check', ticket_id: ticket.id },
+    });
+  }
+
+  async function notifyTechnicianReopened({ ticket, technician, resident, trigger = 'agent' }) {
+    const message = `Ticket ${ticket.id} reopen hua hai (${ticket.location}): ${ticket.description}. Resident ne kaha kaam theek nahi hua. Aap kab tak dobara aa sakte hain?`;
+    return sendNotification({
+      phone: technician.phone,
+      recipientName: technician.name,
+      recipientRole: 'technician',
+      recipientId: technician.id || ticket.assigned_to || null,
+      residentId: ticket.resident_id || resident?.id || null,
+      purpose: 'technician_reopen',
+      priority: ticket.priority || 'urgent',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
+      message,
+      ticketId: ticket.id,
+      context: { event: 'technician_reopen', ticket_id: ticket.id },
+    });
+  }
+
   return {
     name,
     sendNotification,
@@ -258,6 +364,8 @@ function createVoiceChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     notifyResidentScheduled,
     sendScheduledReminder,
     sendReminder,
+    askTechnicianVisitCheck,
+    notifyTechnicianReopened,
     notifyEscalation,
     notifyRepeatFault,
     askResidentConfirmation,

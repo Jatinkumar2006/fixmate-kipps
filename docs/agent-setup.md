@@ -125,7 +125,7 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
 
 ### 2.4 `update_ticket` (Technician / Admin)
 - **URL:** `https://<PUBLIC_URL>/api/agent/update_ticket`
-- **Description:** Update an assigned ticket to `scheduled` (with required `scheduled_for` ISO 8601 Asia/Kolkata datetime within 7 days), `in_progress` ("aa raha hu"), or `resolved` ("done").
+- **Description:** Update an assigned ticket to `scheduled` (with required `scheduled_for` ISO 8601 Asia/Kolkata datetime within 7 days), `in_progress` ("aa raha hu"), or `resolved` ("done"). Pass `cannot_attend: true` if the technician declines so FixMate reassigns to another active technician (or escalates to the Chief Warden).
 - **JSON Schema:**
 ```json
 {
@@ -135,11 +135,71 @@ Configure these 6 HTTP tools in the **Kipps Voicebot dashboard** (replace `<PUBL
     "ticket_id": { "type": "integer", "description": "Ticket number" },
     "status": { "type": "string", "enum": ["in_progress", "scheduled", "resolved"] },
     "scheduled_for": { "type": "string", "description": "Required when status is scheduled: ISO 8601 datetime in Asia/Kolkata (+05:30), future & within 7 days" },
+    "cannot_attend": { "type": "boolean", "description": "Optional: true if technician cannot attend (triggers reassignment + Chief Warden notice)" },
     "note": { "type": "string", "description": "Optional update note" }
   },
-  "required": ["phone", "ticket_id", "status"]
+  "required": ["phone", "ticket_id"]
 }
 ```
+
+### 2.8 `set_availability` (Resident / Admin — NEW)
+- **URL:** `https://<PUBLIC_URL>/api/agent/set_availability`
+- **Description:** Lets a resident share when they are in the room (or why they cannot attend a scheduled slot). Clears the old slot and re-notifies the assigned technician to propose a new time.
+- **JSON Schema:**
+```json
+{
+  "type": "object",
+  "properties": {
+    "phone": { "type": "string", "description": "Resident phone number" },
+    "ticket_id": { "type": "integer", "description": "Ticket number" },
+    "availability": { "type": "string", "description": "When the resident will be in the room (max 200 chars)" },
+    "not_available_reason": { "type": "string", "description": "Optional reason they cannot attend the earlier slot (max 200 chars)" }
+  },
+  "required": ["phone", "ticket_id"]
+}
+```
+
+---
+
+## 2B. Two Kipps Voicebots: `FixMate` (Inbound) & `FixMate Outbound`
+
+### Voicebot 1: `FixMate` (Inbound — residents, technicians, Chief Warden calling in)
+- Use the system prompt in Section 1 above.
+- **API Functions needed:** `get_context`, `create_ticket`, `get_ticket_status`, `update_ticket`, `set_availability`, `confirm_ticket`, `escalate_ticket`, `request_registration`.
+- **`next_step` values returned by `get_context`:**
+  - Unknown caller: `offer_registration`
+  - Resident: `confirm_resolution` (resolved ticket waiting for confirmation), `inform_schedule` (scheduled visit)
+  - Technician: `visit_check` (scheduled slot passed), `collect_schedule` (assigned with no slot), `report_progress` (scheduled future / in progress)
+  - Admin (Chief Warden): `escalation_briefing` (escalated tickets attached), `status_overview`
+
+### Voicebot 2: `FixMate Outbound` (Outbound — FixMate calling out)
+Configure a second Kipps Voicebot linked to your outbound Campaign Workflow Webhook (`KIPPS_OUTBOUND_CAMPAIGN_UUID`):
+
+```text
+Caller phone number: {{phone_number}}. Always call get_context first and pass this as phone.
+
+You are FixMate Outbound, calling from MBM Boys Hostel maintenance desk.
+Start by clearly saying who you are and why you are calling in Hindi/Hinglish (1 short sentence).
+
+Immediately call `get_context` with `phone: "{{phone_number}}"` and branch strictly by `next_step`:
+- `collect_schedule` (technician): Read ticket #, hostel/block, room, problem, and resident availability. Ask "aap kab tak aa sakte hain?" Convert answer to ISO 8601 (+05:30, future, within 7 days) and call `update_ticket(status="scheduled", scheduled_for=...)`. If he cannot come, call `update_ticket(cannot_attend=true, note=...)`.
+- `visit_check` (technician): The scheduled visit time passed. Ask if work is done (`status="resolved"`), in progress (`status="in_progress"`), or if he cannot attend (`cannot_attend=true`).
+- `report_progress` (technician): Ask for a quick progress update and call `update_ticket`.
+- `inform_schedule` (resident): Tell the resident the technician name, day, and time and ask them to stay in the room. If they say they will not be there, ask when they are free and call `set_availability`.
+- `confirm_resolution` (resident): Read the technician name and problem and ask "kya kaam theek hua?". Call `confirm_ticket(confirmed=true)` (and ask for 1-5 rating in the same call) or `confirm_ticket(confirmed=false)`.
+- `escalation_briefing` (Chief Warden): Read out each escalated ticket briefly (ticket #, room, problem, technician, promised time, what happened).
+
+Before hanging up, read back the key confirmation, say "Dhanyavaad!", and call `end_call`.
+```
+- **API Functions needed:** `get_context`, `update_ticket`, `set_availability`, `confirm_ticket`, `escalate_ticket`, plus built-in `end_call`.
+
+### Exact Kipps Form Rows That CHANGED
+| Tool | Status | Field changes |
+|---|---|---|
+| `create_ticket` | Updated | Added optional `availability` (`string`, max 200) |
+| `update_ticket` | Updated | `status` enum = `in_progress \| scheduled \| resolved`; added `scheduled_for` (`string`, ISO 8601 IST); added `cannot_attend` (`boolean`, optional) |
+| `set_availability` | **NEW** | `phone` (`string`, required), `ticket_id` (`integer`, required), `availability` (`string`, optional), `not_available_reason` (`string`, optional) |
+| `get_context` | Unchanged inputs | New outputs: `next_step` (`visit_check`, `collect_schedule`, `report_progress`, `inform_schedule`, `confirm_resolution`, `escalation_briefing`, `offer_registration`), `escalated_tickets[]` for admin |
 
 ### 2.5 `confirm_ticket` (Resident)
 - **URL:** `https://<PUBLIC_URL>/api/agent/confirm_ticket`

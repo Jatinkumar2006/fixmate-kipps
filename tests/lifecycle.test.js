@@ -163,6 +163,13 @@ function createLifecycleMockDb() {
         else state.repeatAlerts.push({ property_id: params[0], zone: params[1], category: params[2], ticket_count: params[3], last_alerted_at: params[4] });
         return { affectedRows: 1 };
       }
+      if (s.startsWith('UPDATE tickets SET missed_visit_count = ?')) {
+        const t = state.tickets.find((x) => x.id === params[1]);
+        if (t) t.missed_visit_count = params[0];
+        return { affectedRows: 1 };
+      }
+      if (s.includes("WHERE t.status = 'resolved' AND t.confirmation_retry_at IS NOT NULL")) return [];
+      if (s.startsWith('UPDATE tickets SET confirmation_retry_at = ?')) return { affectedRows: 1 };
       if (s.includes("FROM kipps_sync_queue WHERE status = 'pending'")) return [];
       throw new Error(`Unhandled mock SQL: ${s}`);
     },

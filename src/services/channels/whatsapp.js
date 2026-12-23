@@ -249,6 +249,47 @@ function createWhatsAppChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     });
   }
 
+  async function askTechnicianVisitCheck({ ticket, technician, scheduledLabel, trigger = 'scheduler' }) {
+    const when = scheduledLabel?.full || 'scheduled time';
+    const message = `Ticket ${ticket.id} (${ticket.location}): visit slot ${when} has passed. Please update status.`;
+    return sendNotification({
+      phone: technician.phone,
+      recipientName: technician.name,
+      recipientRole: 'technician',
+      recipientId: technician.id || ticket.assigned_to || null,
+      residentId: ticket.resident_id || null,
+      purpose: 'technician_visit_check',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
+      message,
+      templateName: 'fixmate_tech_visit_check',
+      templateParams: { ticket_id: String(ticket.id), location: ticket.location, when },
+      ticketId: ticket.id,
+    });
+  }
+
+  async function notifyTechnicianReopened({ ticket, technician, resident, trigger = 'agent' }) {
+    const message = `Ticket ${ticket.id} reopened (${ticket.location}): ${ticket.description}. Please share a new visit time.`;
+    return sendNotification({
+      phone: technician.phone,
+      recipientName: technician.name,
+      recipientRole: 'technician',
+      recipientId: technician.id || ticket.assigned_to || null,
+      residentId: ticket.resident_id || resident?.id || null,
+      purpose: 'technician_reopen',
+      category: ticket.category || null,
+      location: ticket.location || null,
+      complaintSnapshot: ticket.description || null,
+      trigger,
+      message,
+      templateName: 'fixmate_tech_reopen',
+      templateParams: { ticket_id: String(ticket.id), location: ticket.location, description: ticket.description },
+      ticketId: ticket.id,
+    });
+  }
+
   return {
     name,
     sendNotification,
@@ -256,6 +297,8 @@ function createWhatsAppChannel({ kipps = defaultKipps, db = defaultDb } = {}) {
     notifyResidentScheduled,
     sendScheduledReminder,
     sendReminder,
+    askTechnicianVisitCheck,
+    notifyTechnicianReopened,
     notifyEscalation,
     notifyRepeatFault,
     askResidentConfirmation,

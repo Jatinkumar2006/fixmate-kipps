@@ -83,6 +83,32 @@ const COLUMN_MIGRATIONS = [
     column: 'trigger',
     alterSql: 'ALTER TABLE call_logs ADD COLUMN `trigger` VARCHAR(30) NULL AFTER complaint_snapshot',
   },
+  // Real outbound-call workflow fields
+  {
+    table: 'call_logs',
+    column: 'attempt_no',
+    alterSql: 'ALTER TABLE call_logs ADD COLUMN attempt_no INT NULL AFTER `trigger`',
+  },
+  {
+    table: 'call_logs',
+    column: 'call_status',
+    alterSql: 'ALTER TABLE call_logs ADD COLUMN call_status VARCHAR(40) NULL AFTER attempt_no',
+  },
+  {
+    table: 'call_logs',
+    column: 'deferred_until',
+    alterSql: 'ALTER TABLE call_logs ADD COLUMN deferred_until DATETIME NULL AFTER call_status',
+  },
+  {
+    table: 'tickets',
+    column: 'missed_visit_count',
+    alterSql: 'ALTER TABLE tickets ADD COLUMN missed_visit_count INT NOT NULL DEFAULT 0 AFTER reopen_count',
+  },
+  {
+    table: 'tickets',
+    column: 'confirmation_retry_at',
+    alterSql: 'ALTER TABLE tickets ADD COLUMN confirmation_retry_at DATETIME NULL AFTER missed_visit_count',
+  },
 ];
 
 const EVENT_TO_PURPOSE = {

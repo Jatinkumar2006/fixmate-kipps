@@ -61,6 +61,7 @@
 
     <div>
       <h1>Chief Warden desk</h1>
+      <div id="outbound-banner" class="alert alert-info mb-sm">Checking phone call status…</div>
       <div id="global-alert" class="alert hidden global-notice" role="status" aria-live="polite"></div>
 
       <div class="stats">
@@ -327,6 +328,11 @@
         <button type="button" id="tm-close-btn" class="btn-sm">Close</button>
       </div>
       <div id="tm-summary" class="alert alert-info mb-sm"></div>
+      <div class="row mb-sm">
+        <button type="button" id="tm-call-tech-btn" class="btn-sm">Call technician now</button>
+        <button type="button" id="tm-call-resident-btn" class="btn-sm">Call resident now</button>
+      </div>
+      <div id="tm-call-notice" class="alert hidden mb-sm" role="status"></div>
       <div id="tm-meta"></div>
       <details id="tm-tech-details" class="tech-details mt-sm">
         <summary>Technical details</summary>

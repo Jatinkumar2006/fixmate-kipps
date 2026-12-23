@@ -115,12 +115,39 @@ router.post('/get_ticket_status', requireAgentKey, async (req, res, next) => {
 router.post('/update_ticket', requireAgentKey, async (req, res, next) => {
   try {
     const body = requireObjectBody(req);
+    if (body.cannot_attend !== undefined && body.cannot_attend !== null && typeof body.cannot_attend !== 'boolean') {
+      throw new AppError(400, 'cannot_attend must be a boolean (true or false)', 'INVALID_CANNOT_ATTEND');
+    }
     const result = await ticketService.updateTicket({
       phone: readPhone(body),
       ticketId: body.ticket_id ?? body.id,
       status: body.status,
       scheduledFor: body.scheduled_for ?? null,
+      cannotAttend: body.cannot_attend === true,
       note: typeof body.note === 'string' ? body.note.slice(0, 300) : '',
+    });
+    return res.status(result.allowed === false ? 403 : 200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/set_availability', requireAgentKey, async (req, res, next) => {
+  try {
+    const body = requireObjectBody(req);
+    const rawAvail = body.availability ?? null;
+    const rawReason = body.not_available_reason ?? null;
+    if (rawAvail !== null && typeof rawAvail !== 'string') {
+      throw new AppError(400, 'availability must be a string', 'INVALID_AVAILABILITY');
+    }
+    if (rawReason !== null && typeof rawReason !== 'string') {
+      throw new AppError(400, 'not_available_reason must be a string', 'INVALID_REASON');
+    }
+    const result = await ticketService.setAvailability({
+      phone: readPhone(body),
+      ticketId: body.ticket_id ?? body.id,
+      availability: rawAvail ? rawAvail.slice(0, 200) : null,
+      notAvailableReason: rawReason ? rawReason.slice(0, 200) : null,
     });
     return res.status(result.allowed === false ? 403 : 200).json(result);
   } catch (err) {

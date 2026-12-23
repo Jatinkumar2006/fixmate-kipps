@@ -350,11 +350,11 @@ test('approve upserts Kipps Contact with stage single_select + mirrored stage:re
   assert.equal(http.calls.some((c) => c.url.includes('/campaign/webhook/')), false);
 });
 
-test('triggerOutboundCall hits Kipps campaign webhook when MOCK_CALLS=false and phone is allowlisted', async () => {
+test('triggerOutboundCall hits Kipps campaign webhook when MOCK_CALLS=false, OUTBOUND_ENABLED=true, and phone is allowlisted', async () => {
   const http = createMockHttp();
   const kipps = createKippsClient({
     http,
-    cfg: { ...baseCfg, mockCalls: false, outboundAllowlist: ['+919829012345'] },
+    cfg: { ...baseCfg, mockCalls: false, outboundEnabled: true, outboundAllowlist: ['+919829012345'] },
   });
 
   const call = await kipps.triggerOutboundCall({
@@ -367,8 +367,10 @@ test('triggerOutboundCall hits Kipps campaign webhook when MOCK_CALLS=false and 
   assert.equal(call.ok, true);
   assert.equal(call.mocked, false);
   assert.equal(call.callId, 'wf-exec-123');
-  assert.equal(call.outcome, 'triggered_via_campaign_webhook');
+  assert.equal(call.outcome, 'requested');
 
+  const upsertCall = http.calls.find((c) => c.url.endsWith('/api/v1/contacts/contacts/') && c.method === 'POST');
+  assert.ok(upsertCall, 'callee must be upserted as Kipps Contact before triggering webhook');
   const webhookCall = http.calls.find((c) => c.url.includes('/campaign/webhook/camp-uuid-999/inbound/'));
   assert.ok(webhookCall);
   assert.equal(webhookCall.body.phone_number, '+919829012345');
@@ -501,11 +503,13 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
         if (sql.includes('tickets ADD COLUMN availability')) existingCols.add('tickets.availability');
         if (sql.includes('tickets ADD COLUMN scheduled_for')) existingCols.add('tickets.scheduled_for');
         if (sql.includes('tickets ADD COLUMN scheduled_reminder_sent_at')) existingCols.add('tickets.scheduled_reminder_sent_at');
-        for (const col of ['purpose', 'recipient_role', 'recipient_name', 'recipient_id', 'resident_id', 'message_text', 'category', 'location', 'complaint_snapshot', 'trigger']) {
+        for (const col of ['purpose', 'recipient_role', 'recipient_name', 'recipient_id', 'resident_id', 'message_text', 'category', 'location', 'complaint_snapshot', 'trigger', 'attempt_no', 'call_status', 'deferred_until']) {
           if (sql.includes(`call_logs ADD COLUMN ${col} `) || sql.includes(`call_logs ADD COLUMN \`${col}\``)) {
             existingCols.add(`call_logs.${col}`);
           }
         }
+        if (sql.includes('tickets ADD COLUMN missed_visit_count')) existingCols.add('tickets.missed_visit_count');
+        if (sql.includes('tickets ADD COLUMN confirmation_retry_at')) existingCols.add('tickets.confirmation_retry_at');
         return {};
       }
       return [];
@@ -528,9 +532,14 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
     'call_logs.location',
     'call_logs.complaint_snapshot',
     'call_logs.trigger',
+    'call_logs.attempt_no',
+    'call_logs.call_status',
+    'call_logs.deferred_until',
+    'tickets.missed_visit_count',
+    'tickets.confirmation_retry_at',
     'tickets.status:scheduled',
   ]);
-  assert.equal(alters.length, 15);
+  assert.equal(alters.length, 20);
 
   // Switch COLUMN_TYPE mock to include 'scheduled' on re-run
   fakeDb.query = async (sql, params = []) => {
@@ -546,5 +555,5 @@ test('runSafeMigrations adds missing columns only and is idempotent', async () =
 
   const r2 = await runSafeMigrations({ db: fakeDb });
   assert.deepEqual(r2.added, []);
-  assert.equal(alters.length, 15);
+  assert.equal(alters.length, 20);
 });

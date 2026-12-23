@@ -83,6 +83,18 @@ if [[ -n "$TICKET_ID" ]]; then
     -H "x-api-key: $AGENT_API_KEY" \
     -d "{\"phone\":\"$TECH_PHONE\",\"ticket_id\":$TICKET_ID,\"status\":\"scheduled\",\"scheduled_for\":\"$TOMORROW_IST\",\"note\":\"Bringing capacitor\"}"; echo ""
 
+  echo -e "\n6c) Resident updates availability via set_availability (clears slot & re-notifies technician)"
+  curl -sS -X POST "$BASE_URL/api/agent/set_availability" \
+    -H "Content-Type: application/json" \
+    -H "x-api-key: $AGENT_API_KEY" \
+    -d "{\"phone\":\"$RESIDENT_PHONE\",\"ticket_id\":$TICKET_ID,\"availability\":\"kal shaam 6 se 8 baje\",\"not_available_reason\":\"Class during earlier slot\"}"; echo ""
+
+  echo -e "\n6d) Technician re-schedules Ticket #$TICKET_ID for $TOMORROW_IST"
+  curl -sS -X POST "$BASE_URL/api/agent/update_ticket" \
+    -H "Content-Type: application/json" \
+    -H "x-api-key: $AGENT_API_KEY" \
+    -d "{\"phone\":\"$TECH_PHONE\",\"ticket_id\":$TICKET_ID,\"status\":\"scheduled\",\"scheduled_for\":\"$TOMORROW_IST\",\"note\":\"Confirmed evening slot\"}"; echo ""
+
   echo -e "\n7) Technician marks Ticket #$TICKET_ID resolved"
   curl -sS -X POST "$BASE_URL/api/agent/update_ticket" \
     -H "Content-Type: application/json" \

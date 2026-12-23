@@ -273,13 +273,50 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
   }
 
   /**
-   * Outbound voice call via Kipps Campaign Workflow Webhook.
-   * POST /campaign/webhook/{campaign_uuid}/inbound/
+   * Poll lead workflow status using documented endpoint:
+   * GET /campaign/leads/{uuid}/workflow-status/
+   * Returns normalized status (`answered`, `no_answer`, `failed`, `requested`, etc.).
+   */
+  async function getLeadWorkflowStatus(leadUuid) {
+    if (!leadUuid || !isReady()) return { ok: false, status: 'requested', raw: null };
+    try {
+      const res = await http.get(
+        `${cfg.kipps.baseUrl}/campaign/leads/${encodeURIComponent(leadUuid)}/workflow-status/`,
+        { headers: headers(), timeout: 10000 }
+      );
+      const rawStatus = String(res.data?.status || '').toLowerCase();
+      let mapped = 'requested';
+      if (rawStatus.includes('answer') && !rawStatus.includes('no')) mapped = 'answered';
+      else if (rawStatus.includes('no_answer') || rawStatus.includes('no-answer') || rawStatus.includes('unanswered')) mapped = 'no_answer';
+      else if (rawStatus.includes('fail') || rawStatus.includes('error')) mapped = 'failed';
+      return { ok: true, status: mapped, raw: rawStatus || null };
+    } catch {
+      return { ok: false, status: 'requested', raw: null };
+    }
+  }
+
+  /**
+   * Outbound voice call via Kipps Campaign Workflow Webhook (ONLY documented endpoints):
+   *   1. Upsert callee as Kipps Contact (POST/PATCH /api/v1/contacts/contacts/)
+   *   2. Trigger workflow webhook:
+   *      POST /campaign/webhook/{campaign_uuid}/inbound/
+   *      (or POST /campaign/webhook/{campaign_uuid}/{node_id}/inbound/ if KIPPS_OUTBOUND_NODE_ID is set)
+   *   3. If response returns a lead UUID, poll GET /campaign/leads/{uuid}/workflow-status/;
+   *      otherwise honestly record outcome as "requested".
    *
    * When MOCK_CALLS=true (default for dev/demo safety), logs instead of calling Kipps.
    */
-  async function triggerOutboundCall({ phone, name, message, context = {}, campaignUuid = null }) {
+  async function triggerOutboundCall({
+    phone,
+    name,
+    message,
+    context = {},
+    campaignUuid = null,
+    nodeId = null,
+    contactFields = {},
+  }) {
     const targetCampaign = campaignUuid || cfg.kipps.outboundCampaignUuid;
+    const targetNode = nodeId || cfg.kipps.outboundNodeId || '';
 
     if (cfg.mockCalls) {
       const mockId = `mock-call-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
@@ -289,6 +326,19 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
         mocked: true,
         callId: mockId,
         outcome: 'mock_logged',
+        callStatus: 'mock_logged',
+      };
+    }
+
+    // Kill switch OUTBOUND_ENABLED (default false)
+    if (cfg.outboundEnabled === false) {
+      console.log(`[OUTBOUND DISABLED] Outbound call to ${maskPhone(phone)} blocked (OUTBOUND_ENABLED=false)`);
+      return {
+        ok: false,
+        mocked: false,
+        callId: null,
+        outcome: 'outbound_disabled',
+        callStatus: 'outbound_disabled',
       };
     }
 
@@ -303,32 +353,69 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
         mocked: true,
         callId: blockedId,
         outcome: 'blocked_not_allowlisted',
+        callStatus: 'blocked_not_allowlisted',
       };
     }
 
     if (!isReady()) {
-      return { ok: false, mocked: false, callId: null, outcome: 'kipps_not_configured' };
+      return { ok: false, mocked: false, callId: null, outcome: 'kipps_not_configured', callStatus: 'failed' };
     }
     if (!targetCampaign) {
-      return { ok: false, mocked: false, callId: null, outcome: 'missing_campaign_uuid' };
+      return { ok: false, mocked: false, callId: null, outcome: 'missing_campaign_uuid', callStatus: 'failed' };
     }
 
-    const url = `${cfg.kipps.baseUrl}/campaign/webhook/${encodeURIComponent(targetCampaign)}/inbound/`;
+    // Step 1: Upsert callee as Kipps Contact before triggering the call
+    let contactId = null;
+    try {
+      const upsertRes = await upsertContact({
+        phone: normalizedTarget,
+        name: name || '',
+        customFields: contactFields,
+        source: 'VOICE_CALL',
+      });
+      contactId = upsertRes?.contactId || null;
+    } catch {
+      // Non-fatal: still proceed with webhook if contact upsert had a transient error
+    }
+
+    // Step 2: POST documented campaign webhook endpoint
+    const url = targetNode
+      ? `${cfg.kipps.baseUrl}/campaign/webhook/${encodeURIComponent(targetCampaign)}/${encodeURIComponent(targetNode)}/inbound/`
+      : `${cfg.kipps.baseUrl}/campaign/webhook/${encodeURIComponent(targetCampaign)}/inbound/`;
     const payload = {
-      phone_number: phone,
+      phone_number: normalizedTarget,
       name: name || '',
       message: message || '',
+      ...(contactId ? { kipps_contact_id: contactId } : {}),
       ...context,
     };
 
     try {
       const res = await http.post(url, payload, { headers: headers(), timeout: 10000 });
-      const callId = res.data?.workflow_id || res.data?.id || res.data?.execution_id || `campaign-${Date.now()}`;
+      const data = res.data || {};
+      const leadUuid = data.lead_uuid || data.lead_id || null;
+      const callId = leadUuid || data.workflow_id || data.execution_id || data.id || null;
+
+      // Step 3: Poll workflow status ONLY if a lead UUID was actually returned
+      let outcome = 'requested';
+      let callStatus = 'requested';
+      if (leadUuid && /^[0-9a-f-]{32,36}$/i.test(String(leadUuid))) {
+        const polled = await getLeadWorkflowStatus(String(leadUuid));
+        if (polled.ok && polled.status) {
+          outcome = polled.status;
+          callStatus = polled.status;
+        }
+      }
+
       return {
         ok: true,
         mocked: false,
-        callId: String(callId),
-        outcome: 'triggered_via_campaign_webhook',
+        callId: callId ? String(callId) : `campaign-${Date.now()}`,
+        outcome,
+        callStatus,
+        endpoint: targetNode
+          ? '/campaign/webhook/{campaign_uuid}/{node_id}/inbound/'
+          : '/campaign/webhook/{campaign_uuid}/inbound/',
       };
     } catch (err) {
       const status = err.response?.status || null;
@@ -338,6 +425,7 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
         mocked: false,
         callId: null,
         outcome: status ? `api_error_${status}` : 'api_network_error',
+        callStatus: 'failed',
       };
     }
   }
@@ -420,6 +508,7 @@ function createKippsClient({ http = axios, cfg = config } = {}) {
     findContactByPhone,
     upsertContact,
     triggerOutboundCall,
+    getLeadWorkflowStatus,
     sendWhatsAppTemplate,
   };
 }
